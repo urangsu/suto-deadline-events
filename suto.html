@@ -1,0 +1,167 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>마감 이벤트 노트</title>
+<style>
+body{margin:4% auto;padding:0 4%;max-width:1200px;font:15px/1.6 system-ui;color:#20313a;background:#f7f9fa}
+nav,section{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:16px 0}
+button,input,a.go,select{background:white;border:1px solid #cedadd;border-radius:6px;padding:9px 13px;font:inherit;color:inherit;cursor:pointer}
+button[aria-pressed=true],#save{background:#086859;color:white}a{color:#086859;text-decoration:none}a:hover{text-decoration:underline}
+#zone{background:white;border:2px dashed #89aaa5;text-align:center;padding:24px;border-radius:8px}
+#zone:focus{outline:2px solid teal}table{width:100%;border-collapse:collapse;background:white;min-width:790px}
+td,th{padding:12px;text-align:left;border-bottom:1px solid #e0e6eb}th{background:#e6eeef}td:nth-child(4){width:35%}td:last-child{width:22%}
+#status{color:#925124}button:disabled{opacity:.5}h1{font-size:26px}small{color:#526478}
+</style>
+<h1>마감 이벤트 노트</h1>
+<nav id="dates"></nav>
+<section><a class="go" id="source" target="_blank" rel="noopener">슈퍼투데이 목록 열기 ↗</a><button id="sample">예시 보기</button><button id="clear">선택일 비우기</button></section>
+<div tabindex="0" contenteditable="true" id="zone">목록 페이지에서 전체 선택·복사 후 여기를 클릭하고 붙여넣기</div>
+<section><label>저장한 목록 일괄 추가 <input type="file" id="files" multiple accept=".html,.htm"></label></section>
+<div id="pages"></div>
+<small>페이지 번호를 누르면 해당 목록이 열립니다. 경품 +는 추가 경품 표시입니다. 자료는 이 창에만 유지됩니다.</small>
+<p id="status" role="status"></p>
+<section><select id="platform" aria-label="응모처"></select><select id="kind" aria-label="형태"></select><input type="search" id="q" placeholder="주최사·이벤트·경품 검색"><b id="count"></b><button id="save">조회 결과 CSV 저장</button></section>
+<div style="overflow:auto"><table><thead><tr><th>마감일</th><th>응모처</th><th>형태</th><th>이벤트명</th><th>경품</th></tr></thead><tbody id="list"></tbody></table></div>
+<section><button id="excel">엑셀 저장</button><button id="txt">TXT 저장</button></section>
+<script src="package/dist/exceljs.min.js"></script>
+<script>
+const reports=new Map()
+function progress(){
+ $('pages').replaceChildren()
+ for(const i of selected===3?[0,1,2]:[selected]){
+ const d=day(i),info=reports.get(d),line=document.createElement('section')
+ line.textContent=d+' · '+[...data.values()].filter(r=>r[0]===d).length+'건 · '+(info?.last?'마지막 '+info.last+'쪽':'끝번호 미확인')
+ for(let n=1;n<=Math.min(100,info?.last||1);n++){
+ const link=document.createElement('a');link.className='go';link.target='_blank';link.rel='noopener'
+ link.href='https://www.suto.co.kr/cpevent?isActive=1&event_date='+d+'&calOpt=end&page='+n
+ link.textContent=n+(info?.seen.has(n)?' 완료':' 열기');line.append(link)
+ }
+ $('pages').append(line)
+ }
+}
+const $=id=>document.getElementById(id), labels=['오늘','내일','모레'], data=new Map()
+const day=i=>new Date(Date.now()+(9+24*i)*3600000).toISOString().slice(0,10)
+let selected=0, base=day(0), shown=[], demo=false
+const clean=s=>(s||'').replace(/\s+/g,' ').trim()
+function choose(i){
+ selected=i;demo=false;base=day(0);$('dates').replaceChildren()
+ ;[...labels,'전체'].forEach((s,j)=>{
+ const b=document.createElement('button')
+ b.textContent=j===3?'전체 보기':s+' 마감 · '+day(j).slice(5)
+ b.setAttribute('aria-pressed',j===i);b.onclick=()=>choose(j);$('dates').append(b)
+ })
+ $('source').hidden=i===3;$('clear').disabled=i===3
+ $('source').href='https://www.suto.co.kr/cpevent?isActive=1&event_date='+day(i)+'&calOpt=end&page=1'
+ $('status').textContent=i===3?'추가하려면 날짜를 선택하세요.':''
+ $('q').value='';render(true)
+}
+function parse(html,plain,file=false){
+ const tpl=document.createElement('template');tpl.innerHTML=html
+ const root=tpl.content
+ const links=[...root.querySelectorAll('a[href*="page="]')].map(a=>{
+ try{return [a,new URL(a.getAttribute('href'),'https://www.suto.co.kr').searchParams]}catch{return [a,new URLSearchParams()]}
+ }).filter(([,p])=>p.get('calOpt')==='end'&&p.has('event_date'))
+ const lastLink=links.find(([a])=>a.textContent.includes('맨끝'))
+ const dateHint=root.querySelector('#calendarDays .selected-date')?.dataset.date||lastLink?.[1].get('event_date')||links[0]?.[1].get('event_date')
+ const idx=labels.findIndex((_,i)=>day(i)===dateHint)
+ if(dateHint&&idx<0)return '대상 날짜 밖의 자료입니다.'
+ if(file&&(!dateHint||!links.length&&!/calOpt=end/.test(html.slice(0,2048))))return '마감 필터를 확인할 수 없습니다.'
+ if(idx>=0&&idx!==selected)choose(idx)
+ const current=Number(root.querySelector('.pg_current')?.textContent.trim()||plain.match(/열린\s*(\d+)\s*페이지/)?.[1])
+ const last=Number(lastLink?.[1].get('page'))
+ root.querySelectorAll('.td_gift [id="event_tag_org"]').forEach(el=>{if(el.parentElement.querySelector(':scope > a'))el.remove()})
+ const rows=[...tpl.content.querySelectorAll('tr')].map(r=>{
+ const c=[...r.cells],links=[...(c[2]?.querySelectorAll('a')||[])]
+ const title=links.find(a=>/^(?:https:\/\/www\.suto\.co\.kr)?\/cpevent\/\d+/.test(a.getAttribute('href'))&&clean(a.textContent).startsWith('['))||links.filter(a=>clean(a.textContent)&&/\/cpevent\/\d+/.test(a.getAttribute('href'))).pop()
+ const icon=c[2]?.querySelector('img[alt]'),channel=icon?.alt||links.find(a=>a!==title)?.textContent
+ const id=title?.getAttribute('href').match(/\/cpevent\/(\d+)/)?.[1]
+ return [c.map(x=>clean(x.textContent)),clean(channel).replace(/\s*이벤트$/,''),clean(title?.textContent),id]
+ })
+ if(!rows.length)for(const line of plain.split(/\r?\n/))rows.push([line.split('\t').map(clean),'','',null])
+ let added=0,skip=0,dup=0
+ for(const [c,channel,name,id] of rows){
+ if(!/^\d+$/.test(c[0]))continue
+ const date=day(selected),due=c[4]?.replace(/마감|\s/g,'').replace(/[./]/g,'-')
+ if(![labels[selected],date.slice(5),date,'D-'+selected].includes(due)||!c[2]||!c[1]){skip++;continue}
+ const m=c[2].match(/^(.{1,20}?)\s*이벤트\s*(?=\[)/)
+ const title=name||c[2].slice(m?.[0].length||0).replace(/\s+H?\s*\d+(?:\s+\d+)?$/,'')
+ const key=date+'|'+(id||title)
+ if(data.has(key))dup++;else added++
+ data.set(key,[date,channel||m?.[1]||'미확인',c[1],title,c[3]||'미확인',id?'https://www.suto.co.kr/cpevent/'+id:''])
+ }
+ if(added+dup){
+ const info=reports.get(day(selected))||{seen:new Set()}
+ if(current&&!skip)info.seen.add(current)
+ if(last)info.last=last
+ reports.set(day(selected),info)
+ }
+ return added+dup?'추가 '+added+'건 · 중복 '+dup+'건 · 날짜 또는 형식 불일치 '+skip+'건':'일치하는 행이 없습니다. 마감 필터와 선택 날짜를 확인하세요.'
+}
+$('zone').onbeforeinput=e=>e.preventDefault()
+$('zone').onpaste=e=>{
+ e.preventDefault()
+ if(base!==day(0)){choose(0);$('status').textContent='날짜가 바뀌었습니다. 마감일을 다시 선택하세요.';return}
+ if(selected===3)return
+ demo=false
+ $('status').textContent=parse(e.clipboardData.getData('text/html'),e.clipboardData.getData('text/plain'))
+ render(true)
+}
+function render(reset=false){
+ progress()
+ const rows=demo?[[day(selected),'인스타그램','퀴즈','[예시] 서울역사편찬원 역사 퀴즈','네이버페이, 커피','']]:[...data.values()].filter(r=>selected===3||r[0]===day(selected)).sort((a,b)=>a[0].localeCompare(b[0]))
+ if(reset)for(const [id,n,label] of [['platform',1,'모든 응모처'],['kind',2,'모든 형태']]){
+ $(id).replaceChildren(new Option(label,''),...[...new Set(rows.map(r=>r[n]))].sort().map(s=>new Option(s,s)))
+ }
+ shown=rows.filter(r=>(!$('platform').value||$('platform').value===r[1])&&(!$('kind').value||$('kind').value===r[2])&&r.join(' ').toLowerCase().includes($('q').value.trim().toLowerCase()))
+ $('count').textContent=shown.length+' / '+rows.length+'건';$('save').disabled=demo||!shown.length
+ $('excel').disabled=$('txt').disabled=$('save').disabled
+ $('list').replaceChildren()
+ for(const row of shown){
+ const tr=$('list').insertRow()
+ row.slice(0,5).forEach((s,i)=>{
+ let el=tr.insertCell()
+ if(i===3&&row[5]){el=el.appendChild(document.createElement('a'));el.href=row[5];el.target='_blank';el.rel='noopener'}
+ el.textContent=s
+ })
+ }
+}
+for(const id of ['q','platform','kind'])$(id).oninput=()=>render()
+$('sample').onclick=()=>{choose(1);demo=true;$('status').textContent='형식 예시입니다. 실제 마감일과 무관하며 저장되지 않습니다.';render(true)}
+$('clear').onclick=()=>{if(!demo&&confirm('선택한 날짜의 목록을 지울까요?')){reports.delete(day(selected));for(const [k,v] of data)if(v[0]===day(selected))data.delete(k)}choose(selected)}
+$('files').onchange=async e=>{
+ const messages=[];demo=false
+ for(const f of e.target.files){
+ try{messages.push(f.name+': '+parse(await f.text(),'',true))}catch{messages.push(f.name+': 읽기 실패')}
+ }
+ e.target.value='';choose(3);$('status').textContent=messages.join(' / ')
+}
+const cols=['마감일','응모처','형태','이벤트명','경품','상세 링크']
+function download(bytes,ext){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]))
+ a.download='마감목록_'+base+'_'+shown.length+'건.'+ext;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+}
+$('txt').onclick=()=>download('\ufeff'+[cols,...shown].map(r=>r.join('\t')).join('\r\n'),'txt')
+$('excel').onclick=async()=>{
+ try{
+ const book=new ExcelJS.Workbook()
+ for(const title of ['조회결과',...new Set(shown.map(r=>r[0]))]){
+ const sheet=book.addWorksheet(title,{views:[{state:'frozen',ySplit:1}]})
+ sheet.columns=cols.map((header,i)=>({header,width:[16,20,18,70,42,23][i]}))
+ for(const row of shown.filter(r=>title==='조회결과'||r[0]===title)){
+ const line=sheet.getRow(sheet.rowCount+1)
+ row.forEach((value,index)=>{line.getCell(index+1).value=value})
+ line.alignment={vertical:'middle',wrapText:true};line.height=45
+ if(row[5])line.getCell(6).value={text:'이벤트 열기',hyperlink:row[5]}
+ }
+ sheet.getRow(1).eachCell(c=>{c.font={bold:true,color:{argb:'FFFFFFFF'}};c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF086859'}}})
+ sheet.autoFilter='A1:F1'
+ }
+ download(await book.xlsx.writeBuffer(),'xlsx')
+ }catch(err){$('status').textContent='엑셀 저장 실패: '+err.message}
+}
+$('save').onclick=()=>{
+ const quote=s=>'"'+(/^[=+@-]/.test(s)?"'":'')+s.replaceAll('"','""')+'"'
+ const csv=[['마감일','응모처','형태','이벤트명','경품','상세 링크'],...shown].map(r=>r.map(quote).join(',')).join('\r\n')
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}))
+ a.download='이벤트_'+(selected===3?'전체':day(selected))+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+choose(0)
+</script></html>
