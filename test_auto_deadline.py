@@ -1,0 +1,77 @@
+import unittest
+from datetime import date
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from openpyxl import load_workbook
+from auto_deadline import parse_page, collect, source_url, parse_due, save
+
+TODAY = date(2026, 12, 14)
+TARGET = date(2026, 12, 15)
+
+def fixture(page=1, event_id='677287', due='내일', last=2):
+    return f'''<div id="calendarDays"><span class="selected-date" data-date="{TARGET}"></span></div>
+    <table><tbody id="target_tbody">
+    <tr class="recommend_notice"><td>추천</td><td>광고</td></tr>
+    <tr><td colspan="7">이벤트 응모 안내</td></tr>
+    <tr><td><span class="saveStatus" data-wr_id="{event_id}">268</span></td><td>팔로우/구독</td>
+    <td><a href="/channel"><img class="site_icon st-pf-ico" alt="네이버 블로그 이벤트"></a><a href="/cpevent/{event_id}">[테스트] 블로그 이웃 추가</a><span class="hot_icon">H</span><span class="total_prize">50</span></td>
+    <td><span class="event_tag_box"><span id="event_tag_org"><a class="event_tag_key">네이버페이</a><a class="event_tag_key">커피</a><a class="event_tag_key">네이버페이</a></span><a class="event_tag_key">네이버페이</a>+</span></td>
+    <td>{due}</td><td>-</td><td>167</td></tr></tbody></table>
+    <strong class="pg_current">{page}</strong><a class="pg_end" href="{source_url(TARGET,last)}">맨끝</a>'''
+
+class Tests(unittest.TestCase):
+    def test_parse(self):
+        p = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1)
+        self.assertEqual(len(p.rows),1)
+        self.assertEqual(p.rows['677287'][1:5],['네이버 블로그','팔로우/구독','[테스트] 블로그 이웃 추가','네이버페이, 커피'])
+        self.assertEqual(p.last,2)
+        self.assertFalse(p.errors)
+    def test_due(self):
+        self.assertEqual(parse_due('01.01',date(2026,12,31),date(2027,1,1)),date(2027,1,1))
+        self.assertEqual(parse_due('내일',TODAY,TARGET),TARGET)
+        p=parse_page(fixture(due='오늘'),source_url(TARGET,1),TARGET,TODAY,1)
+        self.assertFalse(p.rows)
+        self.assertTrue(p.errors)
+    def test_wrong_page(self):
+        with self.assertRaises(ValueError):
+            parse_page(fixture(),source_url(TARGET,2),TARGET,TODAY,2)
+    def test_collect(self):
+        def fetch(url, timeout):
+            p=int(url.split('page=')[-1]);return fixture(p,str(100+p)),url
+        rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(status[1],'확인 범위 완료')
+        with TemporaryDirectory() as tmp:
+            xlsx,txt=save([(rows,status)],Path(tmp),'test')
+            book=load_workbook(xlsx)
+            self.assertEqual(book['전체'].max_row,3)
+            self.assertEqual(book['전체']['F2'].hyperlink.target,'https://www.suto.co.kr/cpevent/101')
+            self.assertTrue(txt.exists())
+    def test_repeated_page(self):
+        def fetch(url, timeout):
+            p=int(url.split('page=')[-1]);return fixture(p),url
+        rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(status[1],'부분 수집/검증 필요')
+        self.assertIn('동일한 이벤트 ID',status[-1])
+    def test_failed_second(self):
+        def fetch(url,timeout):
+            if url.endswith('page=2'): raise TimeoutError('test')
+            return fixture(),url
+        rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY)
+        self.assertEqual(status[5],'2')
+        self.assertEqual(len(rows),1)
+    def test_no_table(self):
+        with self.assertRaises(ValueError):
+            parse_page('<html>login</html>',source_url(TARGET,1),TARGET,TODAY,1)
+    def test_midnight(self):
+        rows,status=collect(TARGET,TODAY,40,0,1,lambda *args: self.fail('called'),lambda:TARGET)
+        self.assertFalse(rows)
+        self.assertIn('날짜 변경',status[-1])
+    def test_empty(self):
+        html=f'<div id="calendarDays"><span class="selected-date" data-date="{TARGET}"></span></div><table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
+        rows,status=collect(TARGET,TODAY,40,0,1,lambda url,t:(html,url),lambda:TODAY)
+        self.assertFalse(rows)
+        self.assertEqual(status[1],'명시적 빈 목록 확인')
+
+if __name__=='__main__': unittest.main()

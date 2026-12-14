@@ -9,3 +9,6 @@ yurang-blog-style-guide.md
 .DS_Store
 __pycache__/
 *.py[cod]
+
+# Local Python virtual environment
+.venv/
