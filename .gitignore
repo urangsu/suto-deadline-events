@@ -1,0 +1,11 @@
+# Unrelated files in workspace
+yurang-blog-style-guide.md
+
+# Local input/output directories
+마감원본/
+마감결과/
+
+# OS & Python artifacts
+.DS_Store
+__pycache__/
+*.py[cod]
