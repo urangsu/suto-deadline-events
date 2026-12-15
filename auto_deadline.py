@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urljoin, urlsplit, parse_qs
-from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -32,11 +31,14 @@ def node_text(node):
 
 
 def source_url(day, page):
-    return BASE + '/cpevent?' + urlencode(dict(isActive=1, event_date=day.isoformat(), calOpt='end', page=page))
+    params = dict(isActive=1, event_date=day.isoformat(), calOpt='end')
+    if page != 1:
+        params['page'] = page
+    return BASE + '/cpevent?' + urlencode(params)
 
 
-def source_params(href):
-    url = urlsplit(urljoin(BASE, href))
+def source_params(href, base=BASE + '/cpevent'):
+    url = urlsplit(urljoin(base, href))
     if url.scheme != 'https' or url.hostname not in ('www.suto.co.kr', 'suto.co.kr'):
         return {}
     if url.path.rstrip('/') not in ('/cpevent', '/bbs/board.php'):
@@ -86,7 +88,7 @@ def parse_page(html, final_url, target, today, requested):
     if not valid_filter(params, target) or page_number(params) != requested:
         raise ValueError('응답 URL의 마감 필터 또는 페이지 번호 불일치')
     doc = BeautifulSoup(html, 'html.parser')
-    tbody = doc.select_one('#target_tbody')
+    tbody = doc.select_one('#target_tbody') or doc.select_one('#bo_list table tbody')
     if tbody is None:
         raise ValueError('이벤트 테이블 없음(로그인·접근 제한·구조 변경 가능)')
     selected = doc.select_one('#calendarDays .selected-date[data-date]')
@@ -98,7 +100,7 @@ def parse_page(html, final_url, target, today, requested):
         raise ValueError('본문 페이지 번호 불일치')
     result = Page()
     for a in doc.select('a[href]'):
-        p = source_params(a['href'])
+        p = source_params(a['href'], final_url)
         if not valid_filter(p, target):
             continue
         n = page_number(p)
@@ -166,22 +168,12 @@ def parse_page(html, final_url, target, today, requested):
     return result
 
 
-def fetch(url, timeout):
-    req = Request(url, headers={'User-Agent': 'SutoDeadlineList/1.0', 'Accept': 'text/html,application/xhtml+xml'})
-    with urlopen(req, timeout=timeout) as response:
-        if response.headers.get_content_type() not in ('text/html', 'application/xhtml+xml'):
-            raise ValueError('HTML 응답이 아님')
-        payload = response.read(8_000_001)
-        if len(payload) > 8_000_000:
-            raise ValueError('응답 크기 제한 초과')
-        return payload, response.geturl()
-
-
-def collect(target, today, max_pages, interval, timeout, fetcher=fetch, clock=lambda: datetime.now(KST).date(), pace=None):
+def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None):
     pending = {1}
     attempted, seen, rows, signatures = set(), set(), {}, set()
     notes = []
     last = None
+    request_failed = False
     confirmed_empty = False
     while pending - attempted:
         n = min(pending - attempted)
@@ -233,12 +225,13 @@ def collect(target, today, max_pages, interval, timeout, fetcher=fetch, clock=la
                 seen.add(n)
         except Exception as exc:
             notes.append(f'{n}쪽: {type(exc).__name__}: {exc}')
+            request_failed = True
             # Do not keep requesting after transport errors or access blocks.
             break
     expected = set(range(1, (last or max(pending, default=1))+1))
     missing = sorted(expected - seen)
     complete = bool(last and not missing and not notes and not (pending - seen))
-    status = '확인 범위 완료' if complete else '부분 수집/검증 필요'
+    status = '확인 범위 완료' if complete else ('수집 중단/검증 필요' if request_failed else '부분 수집/검증 필요')
     if confirmed_empty and complete:
         status = '명시적 빈 목록 확인'
     if not last:
@@ -285,7 +278,11 @@ def save(results, out, stamp):
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
-    book.save(xlsx)
+    # A failed zero-row run is a diagnostic, not an empty successful workbook.
+    if allrows or all(status[1] == '명시적 빈 목록 확인' for _, status in results):
+        book.save(xlsx)
+    else:
+        xlsx = None
     with txt.open('w', encoding='utf-8-sig', newline='') as f:
         writer = csv.writer(f, delimiter='\t')
         writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
@@ -301,7 +298,7 @@ def main():
     ap.add_argument('--max-pages', type=int, default=40, help='날짜별 최대 수집 페이지')
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
-    ap.add_argument('--timeout', type=float, default=15)
+    ap.add_argument('--timeout', type=float, default=30)
     ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
@@ -310,19 +307,31 @@ def main():
     results = []
     pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
     print(f"요청 간격 {pace.interval:g}초" + (" | 대기 중 + / - 키로 5초씩 조절" if pace.interactive else " | 고정 간격"), flush=True)
-    for i in range(3):
-        target = now.date()+timedelta(days=i)
-        result = collect(target, now.date(), args.max_pages, args.interval, args.timeout, pace=pace)
-        results.append(result)
-        print(' | '.join(map(str, result[1])), flush=True)
-        # Stop on inaccessible source instead of repeatedly hitting it.
-        if not result[0] and result[1][1] != '명시적 빈 목록 확인':
-            for j in range(i+1, 3):
-                d = now.date()+timedelta(days=j)
-                results.append(({}, [d.isoformat(), '미시도', 0, '', '미확인', '', '이전 날짜 수집 실패로 중단']))
-            break
+    failure_reason = '이전 수집 중단'
+    try:
+        from browser_fetch import BrowserFetcher
+        with BrowserFetcher() as fetcher:
+            for i in range(3):
+                target = now.date()+timedelta(days=i)
+                result = collect(target, now.date(), args.max_pages, args.interval, args.timeout, fetcher=fetcher, pace=pace)
+                results.append(result)
+                print(' | '.join(map(str, result[1])), flush=True)
+                # A blocked or failed navigation stops the whole run, even with partial rows.
+                if result[1][1] == '수집 중단/검증 필요' or (not result[0] and result[1][1] != '명시적 빈 목록 확인'):
+                    break
+    except KeyboardInterrupt:
+        failure_reason = '사용자가 수집을 중단했습니다.'
+        print(failure_reason, flush=True)
+    except Exception as exc:
+        failure_reason = f'Chrome 실행/수집 실패: {type(exc).__name__}: {exc}'
+        print(failure_reason, flush=True)
+    for j in range(len(results), 3):
+        d = now.date()+timedelta(days=j)
+        results.append(({}, [d.isoformat(), '미시도', 0, '', '미확인', '', failure_reason]))
     paths = save(results, args.out, now.strftime('%Y%m%d_%H%M%S_%f'))
-    print(*paths, sep='\n')
+    if paths[0] is None:
+        print('수집된 이벤트 없음: 엑셀 대신 진단 TXT만 저장했습니다.', flush=True)
+    print(*(p for p in paths if p is not None), sep='\n')
     return 0 if all(s[1] in ('확인 범위 완료', '명시적 빈 목록 확인') for _, s in results) else 2
 
 

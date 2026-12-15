@@ -37,7 +37,7 @@ class Tests(unittest.TestCase):
             parse_page(fixture(),source_url(TARGET,2),TARGET,TODAY,2)
     def test_collect(self):
         def fetch(url, timeout):
-            p=int(url.split('page=')[-1]);return fixture(p,str(100+p)),url
+            p=int(url.split('page=')[-1]) if 'page=' in url else 1;return fixture(p,str(100+p)),url
         rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY)
         self.assertEqual(len(rows),2)
         self.assertEqual(status[1],'확인 범위 완료')
@@ -49,10 +49,10 @@ class Tests(unittest.TestCase):
             self.assertTrue(txt.exists())
     def test_repeated_page(self):
         def fetch(url, timeout):
-            p=int(url.split('page=')[-1]);return fixture(p),url
+            p=int(url.split('page=')[-1]) if 'page=' in url else 1;return fixture(p),url
         rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY)
         self.assertEqual(len(rows),1)
-        self.assertEqual(status[1],'부분 수집/검증 필요')
+        self.assertEqual(status[1],'수집 중단/검증 필요')
         self.assertIn('동일한 이벤트 ID',status[-1])
     def test_failed_second(self):
         def fetch(url,timeout):
@@ -68,6 +68,18 @@ class Tests(unittest.TestCase):
         rows,status=collect(TARGET,TODAY,40,0,1,lambda *args: self.fail('called'),lambda:TARGET)
         self.assertFalse(rows)
         self.assertIn('날짜 변경',status[-1])
+    def test_source_url(self):
+        self.assertEqual(source_url(TARGET,1),'https://www.suto.co.kr/cpevent?isActive=1&event_date=2026-12-15&calOpt=end')
+        self.assertEqual(source_url(TARGET,2),source_url(TARGET,1)+'&page=2')
+    def test_zero_failed_no_excel(self):
+        def failed(*args): raise RuntimeError('HTTP 403')
+        rows,status=collect(TARGET,TODAY,40,0,1,failed,lambda:TODAY)
+        self.assertEqual(status[1],'수집 중단/검증 필요')
+        with TemporaryDirectory() as tmp:
+            xlsx,txt=save([(rows,status)],Path(tmp),'test')
+            self.assertIsNone(xlsx)
+            self.assertTrue(txt.exists())
+            self.assertIn('HTTP 403',txt.read_text(encoding='utf-8-sig'))
     def test_empty(self):
         html=f'<div id="calendarDays"><span class="selected-date" data-date="{TARGET}"></span></div><table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
         rows,status=collect(TARGET,TODAY,40,0,1,lambda url,t:(html,url),lambda:TODAY)

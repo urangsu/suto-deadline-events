@@ -18,7 +18,7 @@ class PacerTests(unittest.TestCase):
         events = []
         p = RequestPacer(interactive=False, sleep=lambda t: events.append(('wait', t)), stream=io.StringIO())
         def fetch(url, timeout):
-            n = int(url.split('page=')[-1]); events.append(('fetch', n))
+            n = int(url.split('page=')[-1]) if 'page=' in url else 1; events.append(('fetch', n))
             return fixture(n,str(100+n)), url
         for _ in range(2):
             collect(TARGET,TODAY,40,0,1,fetch,lambda:TODAY,pace=p)
