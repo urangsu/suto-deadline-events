@@ -16,7 +16,11 @@ else
     "$PYTHON" -m pip install beautifulsoup4 openpyxl playwright || exit 1
   fi
 fi
-"$PYTHON" auto_deadline.py "$@"
+if [[ $# -eq 0 ]]; then
+  "$PYTHON" suto_gui.py
+else
+  "$PYTHON" auto_deadline.py "$@"
+fi
 code=$?
 [[ -d 마감결과 ]] && open 마감결과
 exit $code

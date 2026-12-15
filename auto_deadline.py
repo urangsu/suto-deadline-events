@@ -168,14 +168,20 @@ def parse_page(html, final_url, target, today, requested):
     return result
 
 
-def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None):
+def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None, stop=None, notify=None):
+    stop = stop or (lambda: False)
     pending = {1}
     attempted, seen, rows, signatures = set(), set(), {}, set()
     notes = []
     last = None
     request_failed = False
     confirmed_empty = False
+    cancelled = False
     while pending - attempted:
+        if stop():
+            cancelled = True
+            notes.append('사용자가 수집 중지')
+            break
         n = min(pending - attempted)
         if n > max_pages:
             notes.append(f'수집 한도({max_pages}쪽) 초과: {n}쪽 이상 미확인')
@@ -187,12 +193,18 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
             pace.wait()
         elif attempted:
             time.sleep(interval)
+        if stop():
+            cancelled = True
+            notes.append('사용자가 수집 중지')
+            break
         if clock() != today:
             notes.append('한국 날짜 변경: 수집 중단')
             break
         attempted.add(n)
         try:
-            if pace is not None:
+            if notify is not None:
+                notify(f"{target.isoformat()} | {n}쪽 수집 중")
+            elif pace is not None:
                 print(f"{target.isoformat()} | {n}쪽 수집 중", flush=True)
             html, final = fetcher(source_url(target, n), timeout)
             if clock() != today:
@@ -223,6 +235,8 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
                 notes.extend(f'{n}쪽: {err}' for err in p.errors)
             else:
                 seen.add(n)
+            if notify is not None:
+                notify(f"{target.isoformat()} | {n}쪽 완료 · 누적 {len(rows)}건 · 마지막 {last or '미확인'}쪽")
         except Exception as exc:
             notes.append(f'{n}쪽: {type(exc).__name__}: {exc}')
             request_failed = True
@@ -231,7 +245,7 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
     expected = set(range(1, (last or max(pending, default=1))+1))
     missing = sorted(expected - seen)
     complete = bool(last and not missing and not notes and not (pending - seen))
-    status = '확인 범위 완료' if complete else ('수집 중단/검증 필요' if request_failed else '부분 수집/검증 필요')
+    status = '확인 범위 완료' if complete else ('사용자 중지' if cancelled else ('수집 중단/검증 필요' if request_failed else '부분 수집/검증 필요'))
     if confirmed_empty and complete:
         status = '명시적 빈 목록 확인'
     if not last:
@@ -295,6 +309,8 @@ def save(results, out, stamp):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--start', type=date.fromisoformat, help='시작 마감일 YYYY-MM-DD (기본 오늘)')
+    ap.add_argument('--end', type=date.fromisoformat, help='종료 마감일 YYYY-MM-DD (기본 시작일)')
     ap.add_argument('--max-pages', type=int, default=40, help='날짜별 최대 수집 페이지')
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
@@ -303,36 +319,21 @@ def main():
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
         ap.error('max-pages 1~200, interval 5~120, timeout 1~120')
-    now = datetime.now(KST)
-    results = []
-    pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
-    print(f"요청 간격 {pace.interval:g}초" + (" | 대기 중 + / - 키로 5초씩 조절" if pace.interactive else " | 고정 간격"), flush=True)
-    failure_reason = '이전 수집 중단'
+    from range_runner import run_range, validate_range
+    today = datetime.now(KST).date()
+    start = args.start or today
+    end = args.end or start
     try:
-        from browser_fetch import BrowserFetcher
-        with BrowserFetcher() as fetcher:
-            for i in range(3):
-                target = now.date()+timedelta(days=i)
-                result = collect(target, now.date(), args.max_pages, args.interval, args.timeout, fetcher=fetcher, pace=pace)
-                results.append(result)
-                print(' | '.join(map(str, result[1])), flush=True)
-                # A blocked or failed navigation stops the whole run, even with partial rows.
-                if result[1][1] == '수집 중단/검증 필요' or (not result[0] and result[1][1] != '명시적 빈 목록 확인'):
-                    break
-    except KeyboardInterrupt:
-        failure_reason = '사용자가 수집을 중단했습니다.'
-        print(failure_reason, flush=True)
-    except Exception as exc:
-        failure_reason = f'Chrome 실행/수집 실패: {type(exc).__name__}: {exc}'
-        print(failure_reason, flush=True)
-    for j in range(len(results), 3):
-        d = now.date()+timedelta(days=j)
-        results.append(({}, [d.isoformat(), '미시도', 0, '', '미확인', '', failure_reason]))
-    paths = save(results, args.out, now.strftime('%Y%m%d_%H%M%S_%f'))
-    if paths[0] is None:
-        print('수집된 이벤트 없음: 엑셀 대신 진단 TXT만 저장했습니다.', flush=True)
-    print(*(p for p in paths if p is not None), sep='\n')
-    return 0 if all(s[1] in ('확인 범위 완료', '명시적 빈 목록 확인') for _, s in results) else 2
+        validate_range(start, end)
+    except ValueError as exc:
+        ap.error(str(exc))
+    pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
+    print(f"마감일 {start} ~ {end} | 요청 간격 {pace.interval:g}초", flush=True)
+    if pace.interactive:
+        print('대기 중 + / - 키로 5초씩 조절', flush=True)
+    outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
+                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True))
+    return 0 if outcome.complete else 2
 
 
 if __name__ == '__main__':

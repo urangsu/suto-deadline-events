@@ -1,0 +1,226 @@
+"""SUTO desktop controller. All browser work stays on a dedicated worker thread."""
+import calendar
+from datetime import date, datetime, timedelta
+from pathlib import Path
+import queue
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from auto_deadline import KST
+from range_runner import GuiPacer, run_range, validate_range
+from request_pacer import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL, STEP
+
+DEFAULT_OUT = Path.home() / 'Documents' / 'SUTO 마감결과'
+
+
+class DatePicker(tk.Toplevel):
+    def __init__(self, parent, variable):
+        super().__init__(parent)
+        self.transient(parent)
+        self.title('마감일 선택')
+        self.resizable(False, False)
+        self.variable = variable
+        try:
+            selected = date.fromisoformat(variable.get())
+        except ValueError:
+            selected = datetime.now(KST).date()
+        self.year, self.month = selected.year, selected.month
+        self.frame = ttk.Frame(self, padding=14)
+        self.frame.pack()
+        self.render()
+        self.grab_set()
+        self.bind('<Escape>', lambda _: self.destroy())
+
+    def shift(self, n):
+        index = self.year * 12 + self.month - 1 + n
+        y, m = divmod(index, 12)
+        if 1 <= y <= 9999:
+            self.year, self.month = y, m + 1
+            self.render()
+
+    def pick(self, value):
+        self.variable.set(value.isoformat())
+        self.destroy()
+
+    def render(self):
+        for w in self.frame.winfo_children():
+            w.destroy()
+        ttk.Button(self.frame, text='‹', width=4, command=lambda: self.shift(-1)).grid(row=0, column=0)
+        ttk.Label(self.frame, text=f'{self.year}년 {self.month}월', anchor='center').grid(row=0, column=1, columnspan=5, sticky='ew')
+        ttk.Button(self.frame, text='›', width=4, command=lambda: self.shift(1)).grid(row=0, column=6)
+        for col, day in enumerate('월화수목금토일'):
+            ttk.Label(self.frame, text=day, anchor='center').grid(row=1, column=col, pady=5)
+        for r, week in enumerate(calendar.monthcalendar(self.year, self.month), 2):
+            for col, n in enumerate(week):
+                if n:
+                    d = date(self.year, self.month, n)
+                    ttk.Button(self.frame, text=str(n), width=4, command=lambda v=d: self.pick(v)).grid(row=r, column=col, padx=1, pady=2)
+        ttk.Button(self.frame, text='오늘', command=lambda: self.pick(datetime.now(KST).date())).grid(row=9, column=0, columnspan=7, sticky='ew', pady=(8,0))
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title('SUTO 마감수집')
+        root.geometry('760x660')
+        root.minsize(640, 590)
+        root.protocol('WM_DELETE_WINDOW', self.close)
+        self.events = queue.Queue()
+        self.stop_event = None
+        self.pacer = None
+        self.running = False
+        self.closing = False
+        today = datetime.now(KST).date().isoformat()
+        self.start = tk.StringVar(value=today)
+        self.end = tk.StringVar(value=today)
+        self.interval = tk.IntVar(value=DEFAULT_INTERVAL)
+        self.out = tk.StringVar(value=str(DEFAULT_OUT))
+        self.status = tk.StringVar(value='수집 대기')
+        self.count = tk.StringVar(value='0건')
+        self.coverage = tk.StringVar(value='0 / 0일 처리')
+        self.range_text = tk.StringVar()
+        self.locked = []
+        self.build()
+        for v in (self.start, self.end):
+            v.trace_add('write', lambda *_: self.update_range())
+        self.update_range()
+        root.after(100, self.poll)
+
+    def build(self):
+        f = ttk.Frame(self.root, padding=22)
+        f.pack(fill='both', expand=True)
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(6, weight=1)
+        ttk.Label(f, text='마감 이벤트 수집', font=('Helvetica Neue', 25, 'bold')).grid(row=0, column=0, sticky='w')
+        ttk.Label(f, text='시작일과 종료일을 포함하여 지정한 기간만 수집합니다.').grid(row=1, column=0, sticky='w', pady=(3,16))
+        settings = ttk.LabelFrame(f, text='수집 설정', padding=12)
+        settings.grid(row=2, column=0, sticky='ew')
+        settings.columnconfigure(1, weight=1)
+        for r, (name, var) in enumerate((('시작일', self.start), ('종료일', self.end))):
+            ttk.Label(settings, text=name).grid(row=r, column=0, sticky='w', padx=(0,12), pady=4)
+            entry = ttk.Entry(settings, textvariable=var, width=16)
+            entry.grid(row=r, column=1, sticky='ew', pady=4)
+            picker = ttk.Button(settings, text='달력', command=lambda v=var: DatePicker(self.root, v))
+            picker.grid(row=r, column=2, padx=(8,0))
+            self.locked.extend((entry, picker))
+        presets = ttk.Frame(settings)
+        presets.grid(row=2, column=1, columnspan=2, sticky='w', pady=(4,6))
+        for label, a, b in [('오늘',0,0), ('내일',1,1), ('오늘~모레',0,2)]:
+            button = ttk.Button(presets, text=label, command=lambda x=a,y=b: self.preset(x,y))
+            button.pack(side='left', padx=(0,4)); self.locked.append(button)
+        ttk.Label(settings, textvariable=self.range_text).grid(row=3, column=1, columnspan=2, sticky='w')
+        ttk.Label(settings, text='페이지 간격').grid(row=4, column=0, sticky='w', pady=(8,4))
+        speed = ttk.Frame(settings); speed.grid(row=4, column=1, columnspan=2, sticky='w', pady=(8,4))
+        ttk.Button(speed,text='−',width=4,command=lambda:self.adjust(-STEP)).pack(side='left')
+        ttk.Label(speed,textvariable=self.interval,font=('Helvetica Neue',16,'bold'),width=4,anchor='center').pack(side='left')
+        ttk.Label(speed,text='초').pack(side='left',padx=(0,8))
+        ttk.Button(speed,text='+',width=4,command=lambda:self.adjust(STEP)).pack(side='left')
+        ttk.Label(speed,text='  실행 중 변경 가능').pack(side='left')
+        ttk.Label(settings, text='저장 위치').grid(row=5, column=0, sticky='w', pady=5)
+        out_entry = ttk.Entry(settings,textvariable=self.out,state='readonly');out_entry.grid(row=5,column=1,sticky='ew')
+        browse = ttk.Button(settings,text='변경',command=self.choose_folder);browse.grid(row=5,column=2,padx=(8,0));self.locked.append(browse)
+        actions = ttk.Frame(f);actions.grid(row=3,column=0,sticky='ew',pady=(14,10))
+        self.start_button = ttk.Button(actions,text='수집 시작',command=self.launch);self.start_button.pack(side='left',ipadx=12,ipady=6)
+        self.stop_button = ttk.Button(actions,text='수집 중지',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=8,ipadx=12,ipady=6)
+        ttk.Button(actions,text='결과 폴더 열기',command=self.open_folder).pack(side='right',ipady=6)
+        metrics = ttk.Frame(f);metrics.grid(row=4,column=0,sticky='ew')
+        ttk.Label(metrics,textvariable=self.status).pack(side='left')
+        ttk.Label(metrics,textvariable=self.count,font=('Helvetica Neue',15,'bold')).pack(side='right')
+        p = ttk.Frame(f);p.grid(row=5,column=0,sticky='ew',pady=(8,12));p.columnconfigure(0,weight=1)
+        self.bar = ttk.Progressbar(p, mode='determinate',maximum=1);self.bar.grid(row=0,column=0,sticky='ew')
+        ttk.Label(p,textvariable=self.coverage).grid(row=0,column=1,padx=(10,0))
+        logframe = ttk.LabelFrame(f,text='실행 로그',padding=6);logframe.grid(row=6,column=0,sticky='nsew');logframe.rowconfigure(0,weight=1);logframe.columnconfigure(0,weight=1)
+        self.log = tk.Text(logframe, height=8, wrap='word', state='disabled', borderwidth=0, font=('Menlo',11))
+        self.log.grid(row=0,column=0,sticky='nsew')
+        scrollbar=ttk.Scrollbar(logframe,orient='vertical',command=self.log.yview);scrollbar.grid(row=0,column=1,sticky='ns');self.log.configure(yscrollcommand=scrollbar.set)
+        self.append('준비 완료 · 날짜를 선택하고 수집 시작을 누르세요.')
+
+    def preset(self,a,b):
+        today=datetime.now(KST).date(); self.start.set((today+timedelta(days=a)).isoformat()); self.end.set((today+timedelta(days=b)).isoformat())
+
+    def update_range(self):
+        try:
+            n=validate_range(date.fromisoformat(self.start.get()),date.fromisoformat(self.end.get()))
+            self.range_text.set(f'총 {n}일 · 양 끝 날짜 포함')
+        except ValueError:
+            self.range_text.set('유효한 시작일과 종료일을 입력하세요 (YYYY-MM-DD).')
+
+    def adjust(self,n):
+        value=max(MIN_INTERVAL,min(MAX_INTERVAL,self.interval.get()+n));self.interval.set(value)
+        if self.pacer: self.pacer.set_interval(value)
+
+    def choose_folder(self):
+        chosen=filedialog.askdirectory(initialdir=str(Path.home()),parent=self.root)
+        if chosen: self.out.set(chosen)
+
+    def open_folder(self):
+        try:
+            p=Path(self.out.get());p.mkdir(parents=True,exist_ok=True);subprocess.Popen(['open',str(p)])
+        except OSError as exc:
+            messagebox.showerror('폴더 열기 실패',str(exc),parent=self.root)
+
+    def append(self,msg):
+        self.log.configure(state='normal'); self.log.insert('end',f'{datetime.now(KST):%H:%M:%S}  {msg}\n');self.log.see('end'); self.log.configure(state='disabled')
+
+    def set_running(self,yes):
+        self.running=yes; self.start_button.configure(state='disabled' if yes else 'normal');self.stop_button.configure(state='normal' if yes else 'disabled')
+        for w in self.locked: w.configure(state='disabled' if yes else 'normal')
+
+    def launch(self):
+        if self.running: return
+        try:
+            start=date.fromisoformat(self.start.get());end=date.fromisoformat(self.end.get());total=validate_range(start,end)
+            out=Path(self.out.get());out.mkdir(parents=True,exist_ok=True)
+        except (ValueError,OSError) as exc:
+            messagebox.showerror('설정 확인',str(exc),parent=self.root);return
+        self.stop_event=threading.Event(); self.pacer=GuiPacer(self.interval.get(),self.stop_event,lambda m:self.events.put(('status',m)))
+        stop_event,pacer=self.stop_event,self.pacer
+        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중');self.append(f'수집 시작 · {start} ~ {end}')
+        def worker():
+            try:
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))))
+                self.events.put(('done',outcome))
+            except Exception as exc:
+                self.events.put(('error',f'{type(exc).__name__}: {exc}'))
+        threading.Thread(target=worker,name='suto-worker',daemon=False).start()
+
+    def stop(self):
+        if self.running and self.stop_event:
+            self.stop_event.set();self.stop_button.configure(state='disabled');self.status.set('중지 중 · 현재 요청 종료 후 저장');self.append('중지 요청 · 새로운 페이지 요청은 하지 않습니다.')
+
+    def close(self):
+        if self.running:
+            if messagebox.askyesno('앱 종료','수집을 중지하고 현재 결과를 저장한 뒤 종료할까요?',parent=self.root):
+                self.closing=True;self.stop()
+        else: self.root.destroy()
+
+    def poll(self):
+        try:
+            while True:
+                event,value=self.events.get_nowait()
+                if event=='status':
+                    if not self.stop_event.is_set(): self.status.set(value)
+                elif event=='log':
+                    self.append(value)
+                    if not self.stop_event.is_set(): self.status.set(value.split(' | ')[0]+' 수집 중' if '쪽 수집 중' in value else '수집 진행 중')
+                elif event=='progress':
+                    a,b,c=value;self.bar.configure(value=a);self.coverage.set(f'{a} / {b}일 처리');self.count.set(f'{c:,}건')
+                elif event in ('done','error'):
+                    self.set_running(False);self.pacer=None
+                    if event=='error':
+                        self.status.set('실행 실패');self.append(value)
+                        messagebox.showerror('수집 실패',value,parent=self.root)
+                    else:
+                        self.status.set('중지 · 결과 저장 완료' if value.stopped else ('수집 완료' if value.complete else '부분 수집 · 결과 확인'))
+                        self.count.set(f'{sum(len(r) for r,_ in value.results):,}건')
+                        self.append(self.status.get())
+                    if self.closing: self.root.destroy();return
+        except queue.Empty: pass
+        self.root.after(100,self.poll)
+
+
+def main():
+    root=tk.Tk();App(root);root.mainloop()
+
+if __name__=='__main__':main()

@@ -1,0 +1,61 @@
+import unittest
+from datetime import date,datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from urllib.parse import urlsplit,parse_qs
+from unittest.mock import patch
+from auto_deadline import KST,collect,source_url
+from range_runner import dates_between,validate_range,GuiPacer,run_range
+from test_auto_deadline import fixture,TARGET,TODAY
+
+class DummyBrowser:
+    def __init__(self,fetch): self.fetch=fetch
+    def __enter__(self): return self.fetch
+    def __exit__(self,*args): pass
+
+class FastPace:
+    interval=20
+    def wait(self): pass
+
+class RangeTests(unittest.TestCase):
+    def test_single(self): self.assertEqual(dates_between(TARGET,TARGET),[TARGET])
+    def test_inclusive(self): self.assertEqual(dates_between(date(2026,12,31),date(2027,1,2)),[date(2026,12,31),date(2027,1,1),date(2027,1,2)])
+    def test_bad_range(self):
+        with self.assertRaises(ValueError): validate_range(TARGET,TODAY)
+    def test_gui_pacer_stop(self):
+        stop=Event();p=GuiPacer(20,stop,lambda _: stop.set());p.wait();p.wait();self.assertTrue(stop.is_set());p.set_interval(35);self.assertEqual(p.interval,35)
+    def test_stop_during_wait_keeps_rows(self):
+        stop=Event(); calls=[]
+        def fetch(url,timeout): calls.append(url);return fixture(),url
+        class Pace:
+            interval=20
+            def wait(self):
+                if calls: stop.set()
+        rows,s=collect(TARGET,TODAY,40,20,30,fetch,lambda:TODAY,Pace(),stop.is_set)
+        self.assertEqual(len(rows),1);self.assertEqual(len(calls),1);self.assertEqual(s[1],'사용자 중지')
+    def test_range_only_selected_dates(self):
+        calls=[]
+        def fetch(url,timeout):
+            q=parse_qs(urlsplit(url).query);d=q['event_date'][0];calls.append(d)
+            html=f'<div id="calendarDays"><span class="selected-date" data-date="{d}"></span></div><table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
+            return html,url
+        with TemporaryDirectory() as tmp:
+            o=run_range(TARGET,date(2026,12,17),Path(tmp),FastPace(),browser_factory=lambda:DummyBrowser(fetch),now=datetime(2026,12,14,tzinfo=KST),clock=lambda:TODAY)
+            self.assertEqual(calls,['2026-12-15','2026-12-16','2026-12-17']);self.assertTrue(o.complete);self.assertTrue(o.paths[0].exists())
+    def test_stop_before_start(self):
+        with TemporaryDirectory() as tmp:
+            o=run_range(TARGET,TARGET,Path(tmp),FastPace(),stop=lambda:True,browser_factory=lambda:self.fail('browser opened'))
+            self.assertTrue(o.stopped);self.assertIsNone(o.paths[0]);self.assertTrue(o.paths[1].exists());self.assertEqual(o.results[0][1][1],'미시도')
+    def test_range_stop_keeps_first_page(self):
+        stop=Event();calls=[]
+        def fetch(url,timeout): calls.append(url);return fixture(),url
+        class Pace:
+            interval=20
+            def wait(self):
+                if calls: stop.set()
+        with TemporaryDirectory() as tmp:
+            o=run_range(TARGET,date(2026,12,16),Path(tmp),Pace(),stop=stop.is_set,browser_factory=lambda:DummyBrowser(fetch),now=datetime(2026,12,14,tzinfo=KST),clock=lambda:TODAY)
+            self.assertEqual(len(calls),1);self.assertTrue(o.stopped);self.assertTrue(o.paths[0].exists());self.assertEqual(len(o.results[0][0]),1);self.assertEqual(o.results[1][1][1],'미시도')
+
+if __name__=='__main__': unittest.main()
