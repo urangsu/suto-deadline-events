@@ -71,7 +71,7 @@ class Outcome:
 
 
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
-              max_pages=40, timeout=30, browser_factory=None, now=None, clock=None):
+              max_pages=40, timeout=75, browser_factory=None, now=None, clock=None):
     days = dates_between(start, end)
     stop = stop or (lambda: False)
     notify = notify or (lambda message: None)

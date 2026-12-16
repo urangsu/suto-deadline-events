@@ -1,79 +1,100 @@
+"""Mock navigation, real Chromium DOM tests; never contacts SUTO."""
+import shutil
+import time
 import unittest
-from unittest.mock import Mock, call
+from types import SimpleNamespace
+from unittest.mock import Mock
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright, Error
 from browser_fetch import BrowserFetcher, BrowserAccessError
+
+ROWS = '<table><tbody id="target_tbody"><tr><td><span class="saveStatus" data-wr_id="677287">1</span></td></tr></tbody></table>'
+POPUP = '<div class="kwsm-sheet"><button class="kwsm-close-x" onclick="kwsmSkip()">✕</button><h3>키워드 알림 받기</h3><button class="kwsm-btn secondary" onclick="kwsmSkip()">나중에</button></div>'
+SCRIPT = "<script>function kwsmSkip(){document.querySelector('.kwsm-sheet').style.display='none';window.dismissed=true;}</script>"
+
+def fixture(path):
+    if path == '/slow':
+        return SCRIPT + POPUP + ROWS + "<script>setTimeout(()=>window.slowScriptLoaded=true,12000)</script>"
+    if path == '/late':
+        return SCRIPT + POPUP.replace('class="kwsm-sheet"','class="kwsm-sheet" style="display:none"') + ROWS + "<script>setTimeout(()=>document.querySelector('.kwsm-sheet').style.display='block',700)</script>"
+    if path == '/x':
+        return SCRIPT + POPUP.replace('class="kwsm-btn secondary"','class="kwsm-btn secondary" disabled') + ROWS
+    if path == '/stuck':
+        return '<script>function kwsmSkip(){}</script>' + POPUP + ROWS
+    if path == '/unknown':
+        return SCRIPT + POPUP.replace('키워드 알림 받기','다른 팝업') + ROWS
+    if path == '/empty':
+        return '<table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
+    if path == '/ad':
+        return '<table><tbody id="target_tbody"><tr><td>추천 광고</td></tr></tbody></table>'
+    return ROWS
+
+
+class FixturePage:
+    """Only navigation is mocked; locators, clicks, timers and HTML are real."""
+    def __init__(self, page):
+        self.page = page
+        self.goto = Mock(side_effect=self._goto)
+        self.url = ''
+    def __getattr__(self, name):
+        return getattr(self.page, name)
+    def _goto(self, url, *, wait_until, timeout):
+        self.url = url
+        if wait_until != 'commit':
+            raise PlaywrightTimeoutError('Simulated DOMContentLoaded timeout')
+        path = url.removeprefix('https://fixture.test')
+        status = 403 if path == '/403' else 429 if path == '/429' else 200
+        if status < 400:
+            self.page.set_content(fixture(path))
+        return SimpleNamespace(status=status)
 
 
 class BrowserFetchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.driver = sync_playwright().start()
+        try:
+            executable = shutil.which('chromium') or shutil.which('google-chrome')
+            opts = dict(headless=True)
+            if executable: opts['executable_path'] = executable
+            elif shutil.which('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'): opts['channel'] = 'chrome'
+            cls.browser = cls.driver.chromium.launch(**opts)
+        except Error as exc:
+            cls.driver.stop(); raise unittest.SkipTest(f'Chromium unavailable: {exc}')
+        cls.base = 'https://fixture.test'
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close(); cls.driver.stop()
     def setUp(self):
-        self.notify = Mock()
-        self.fetcher = BrowserFetcher(notify=self.notify)
-        self.fetcher.page = Mock()
-        self.page = self.fetcher.page
-        self.page.url = 'https://www.suto.co.kr/cpevent?isActive=1&event_date=2026-12-15&calOpt=end'
-        self.page.goto.return_value.status = 200
-        self.sheet = Mock()
-        self.sheet.is_visible.return_value = False
-        self.sheet.wait_for.side_effect = PlaywrightTimeoutError('not shown')
-        self.rows = Mock()
-        self.page.locator.side_effect = lambda selector: {
-            '.kwsm-sheet:visible': self.sheet,
-            '#target_tbody > tr, #bo_list table tbody > tr': self.rows,
-        }[selector]
-        self.sheet.first = self.sheet
-        self.rows.first = self.rows
-        self.page.content.return_value = '<table><tbody id="target_tbody"><tr></tr></tbody></table>'
-
-    def test_rendered_page(self):
-        self.assertEqual(self.fetcher(self.page.url, 30), (self.page.content.return_value, self.page.url))
-        self.page.goto.assert_called_once_with(self.page.url, wait_until='domcontentloaded', timeout=30000)
-        self.assertEqual(self.rows.wait_for.call_args.kwargs['state'], 'attached')
-        self.assertEqual(self.sheet.wait_for.call_count, 2)
-        self.sheet.locator.assert_not_called()
-
-    def test_popup_clicked_before_rows(self):
-        self.sheet.is_visible.side_effect = [True, False]
-        self.sheet.get_by_role.return_value.is_visible.return_value = True
-        button = self.sheet.locator.return_value.get_by_text.return_value.first
-        self.sheet.wait_for.side_effect = [None, PlaywrightTimeoutError('not shown')]
-        order = Mock()
-        order.attach_mock(button.click, 'click')
-        order.attach_mock(self.sheet.wait_for, 'sheet_wait')
-        order.attach_mock(self.rows.wait_for, 'rows_wait')
-        order.attach_mock(self.page.content, 'content')
-        self.fetcher(self.page.url, 30)
-        self.assertEqual([x[0] for x in order.mock_calls], ['click', 'sheet_wait', 'rows_wait', 'sheet_wait', 'content'])
-        self.assertEqual(self.sheet.wait_for.call_args_list[0].kwargs['state'], 'hidden')
-        self.notify.assert_called_once()
-
+        self.messages=[]; self.fetcher=BrowserFetcher(notify=self.messages.append)
+        self.context=self.browser.new_context(); self.fetcher.page=FixturePage(self.context.new_page())
+    def tearDown(self): self.context.close()
+    def fetch(self,path,timeout=15): return self.fetcher(self.base+path,timeout)[0]
+    def test_slow_script_does_not_block_popup_or_rows(self):
+        start=time.monotonic(); html=self.fetch('/slow',8)
+        self.assertLess(time.monotonic()-start,8); self.assertIn('677287',html)
+        self.fetcher.page.goto.assert_called_once_with(self.base+'/slow',wait_until='commit',timeout=8000)
+        self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+        self.assertFalse(self.fetcher.page.evaluate('Boolean(window.slowScriptLoaded)'))
+        self.assertTrue(any('나중에 선택' in m for m in self.messages))
     def test_delayed_popup(self):
-        self.sheet.is_visible.side_effect = [False, False]
-        self.sheet.get_by_role.return_value.is_visible.return_value = True
-        self.sheet.wait_for.side_effect = [PlaywrightTimeoutError('not shown'), None, None]
-        self.fetcher(self.page.url, 30)
-        self.sheet.locator.return_value.get_by_text.return_value.first.click.assert_called_once()
-        self.notify.assert_called_once()
-
-    def test_popup_stuck_stops(self):
-        self.sheet.is_visible.return_value = True
-        self.sheet.get_by_role.return_value.is_visible.return_value = True
-        with self.assertRaisesRegex(BrowserAccessError, '팝업을 닫지 못했습니다'):
-            self.fetcher(self.page.url, 30)
-        self.page.content.assert_not_called()
-
+        self.fetch('/late'); self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+        self.assertFalse(self.fetcher.page.locator('.kwsm-sheet').is_visible())
+    def test_fallback_close_x(self):
+        self.fetch('/x'); self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+        self.assertTrue(any('X 선택' in m for m in self.messages))
+    def test_no_popup(self):
+        self.assertIn('677287',self.fetch('/plain')); self.assertFalse(any('팝업 감지' in m for m in self.messages))
+    def test_stuck_popup_stops(self):
+        with self.assertRaisesRegex(BrowserAccessError,'팝업을 닫지 못했습니다'): self.fetch('/stuck')
     def test_unknown_popup_stops(self):
-        self.sheet.is_visible.return_value = True
-        self.sheet.get_by_role.return_value.is_visible.return_value = False
-        with self.assertRaisesRegex(BrowserAccessError, '알 수 없는 팝업'):
-            self.fetcher(self.page.url, 30)
-        self.page.content.assert_not_called()
-
+        with self.assertRaisesRegex(BrowserAccessError,'알 수 없는 팝업'): self.fetch('/unknown')
     def test_access_denied_stops(self):
-        for status in (403, 429):
-            self.page.reset_mock()
-            self.page.goto.return_value.status = status
-            with self.assertRaisesRegex(BrowserAccessError, str(status)):
-                self.fetcher(self.page.url, 30)
-            self.page.goto.assert_called_once()
-            self.page.locator.assert_not_called()
-            self.page.content.assert_not_called()
+        for status in (403,429):
+            with self.assertRaisesRegex(BrowserAccessError,str(status)): self.fetch('/'+str(status))
+        self.assertEqual(self.messages,[])
+    def test_empty_list(self): self.assertIn('등록된 이벤트가 없습니다',self.fetch('/empty'))
+    def test_ad_only_is_not_ready(self):
+        with self.assertRaisesRegex(BrowserAccessError,'목록 준비 시간 초과'): self.fetch('/ad',2)
+
+if __name__ == '__main__': unittest.main()

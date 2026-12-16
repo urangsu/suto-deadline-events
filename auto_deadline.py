@@ -314,7 +314,7 @@ def main():
     ap.add_argument('--max-pages', type=int, default=40, help='날짜별 최대 수집 페이지')
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
-    ap.add_argument('--timeout', type=float, default=30)
+    ap.add_argument('--timeout', type=float, default=75)
     ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
