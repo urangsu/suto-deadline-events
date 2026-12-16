@@ -1,9 +1,10 @@
 import unittest
+import csv
 from datetime import date
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from openpyxl import load_workbook
-from auto_deadline import parse_page, collect, source_url, parse_due, save
+from auto_deadline import HEADERS, parse_page, collect, source_url, parse_due, save
 
 TODAY = date(2026, 12, 14)
 TARGET = date(2026, 12, 15)
@@ -26,6 +27,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(p.rows['677287'][1:5],['네이버 블로그','팔로우/구독','[테스트] 블로그 이웃 추가','네이버페이, 커피'])
         self.assertEqual(p.last,2)
         self.assertFalse(p.errors)
+    def test_export_tracking_columns(self):
+        p = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1)
+        row = p.rows['677287']
+        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠', '뮤즈', '버드', '기타']
+        self.assertEqual(HEADERS, expected)
+        self.assertEqual(len(row), 13)
+        self.assertEqual(row[7:], ['50', '677287', '', '', '', ''])
+        status = [TARGET.isoformat(), '확인 범위 완료', 1, '1', 1, '', '']
+        with TemporaryDirectory() as tmp:
+            xlsx, txt = save([(p.rows,status)], Path(tmp), 'tracking')
+            book = load_workbook(xlsx)
+            for name in ('전체', TARGET.isoformat()):
+                sheet = book[name]
+                self.assertEqual([cell.value for cell in sheet[1]], expected)
+                self.assertEqual(sheet['I2'].value, '677287')
+                self.assertEqual([sheet.cell(2,i).value for i in range(10,14)], [None]*4)
+                self.assertEqual(sheet.auto_filter.ref, 'A1:M2')
+            book.close()
+            with txt.open(encoding='utf-8-sig', newline='') as f:
+                lines = list(csv.reader(f, delimiter='\t'))
+            self.assertEqual(lines[-2], expected)
+            self.assertEqual(lines[-1], row)
     def test_due(self):
         self.assertEqual(parse_due('01.01',date(2026,12,31),date(2027,1,1)),date(2027,1,1))
         self.assertEqual(parse_due('내일',TODAY,TARGET),TARGET)

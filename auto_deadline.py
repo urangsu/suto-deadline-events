@@ -19,7 +19,7 @@ from request_pacer import RequestPacer, DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTE
 BASE = 'https://www.suto.co.kr'
 KST = ZoneInfo('Asia/Seoul')
 ROOT = Path(__file__).resolve().parent
-HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '조회', '당첨자 수', '이벤트 ID']
+HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠', '뮤즈', '버드', '기타']
 
 
 def clean(value):
@@ -159,7 +159,7 @@ def parse_page(html, final_url, target, today, requested):
         if prize == '미확인':
             result.errors.append(f'{event_id}: 경품 미확인')
         winners = node_text(subject.select_one('.total_prize'))
-        row = [target.isoformat(), platform, node_text(cells[1]), node_text(title), prize, BASE+'/cpevent/'+event_id, node_text(cells[5]), node_text(cells[6]), winners, event_id]
+        row = [target.isoformat(), platform, node_text(cells[1]), node_text(title), prize, BASE+'/cpevent/'+event_id, node_text(cells[5]), winners, event_id, '', '', '', '']
         result.rows[event_id] = row
     if not result.actual_ids and not result.empty:
         raise ValueError('실제 이벤트도 명시적 빈 목록 표시도 없음')
@@ -288,7 +288,7 @@ def save(results, out, stamp):
             link = sheet.cell(sheet.max_row, 6)
             link.hyperlink = row[5]
             link.style = 'Hyperlink'
-        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 20, 12, 14, 16])
+        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 20, 14, 16, 15, 15, 15, 18])
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
