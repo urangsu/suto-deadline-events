@@ -30,8 +30,8 @@ cat > "$NEW/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>com.yurang.suto-deadline</string>
 <key>CFBundleExecutable</key><string>SUTO</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>3.3</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>3.4</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

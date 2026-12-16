@@ -30,10 +30,10 @@ class Tests(unittest.TestCase):
     def test_export_tracking_columns(self):
         p = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1)
         row = p.rows['677287']
-        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠', '뮤즈', '버드', '기타']
+        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '버드 제출', '버드', '기타 제출', '기타']
         self.assertEqual(HEADERS, expected)
-        self.assertEqual(len(row), 13)
-        self.assertEqual(row[7:], ['50', '677287', '', '', '', ''])
+        self.assertEqual(len(row), 17)
+        self.assertEqual(row[7:], ['50', '677287'] + ['']*8)
         status = [TARGET.isoformat(), '확인 범위 완료', 1, '1', 1, '', '']
         with TemporaryDirectory() as tmp:
             xlsx, txt = save([(p.rows,status)], Path(tmp), 'tracking')
@@ -42,8 +42,8 @@ class Tests(unittest.TestCase):
                 sheet = book[name]
                 self.assertEqual([cell.value for cell in sheet[1]], expected)
                 self.assertEqual(sheet['I2'].value, '677287')
-                self.assertEqual([sheet.cell(2,i).value for i in range(10,14)], [None]*4)
-                self.assertEqual(sheet.auto_filter.ref, 'A1:M2')
+                self.assertEqual([sheet.cell(2,i).value for i in range(10,18)], [None]*8)
+                self.assertEqual(sheet.auto_filter.ref, 'A1:Q2')
             book.close()
             with txt.open(encoding='utf-8-sig', newline='') as f:
                 lines = list(csv.reader(f, delimiter='\t'))

@@ -4,7 +4,11 @@ import time
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 PAGE_TIMEOUT = 75
-POPUP = '.kwsm-sheet:visible'
+LATER = 'button.kwsm-btn.secondary[onclick="kwsmSkip()"]'
+CLOSE = 'button.kwsm-close-x[onclick="kwsmSkip()"]'
+POPUP = ('#kwSubModal:visible, '
+         f'.kwsm-sheet:visible:has({LATER}), '
+         f'.kwsm-sheet:visible:has({CLOSE})')
 ROWS = '#target_tbody > tr, #bo_list table tbody > tr'
 READY = '.saveStatus[data-wr_id]'
 EMPTY = re.compile(r'게시물이 없|이벤트가 없|자료가 없|등록된.*없|검색 결과가 없')
@@ -46,32 +50,33 @@ class BrowserFetcher:
             raise BrowserAccessError('이벤트 목록 준비 시간 초과')
         return remaining
 
+    def _popup_visible(self):
+        return self.page.locator(POPUP).count() > 0
+
     def _dismiss_keyword_prompt(self, deadline):
-        sheet = self.page.locator(POPUP).first
-        if not sheet.is_visible():
+        if not self._popup_visible():
             return False
-        heading = sheet.get_by_role('heading', name='키워드 알림 받기', exact=True)
-        try:
-            heading.wait_for(state='visible', timeout=min(2000, self._remaining(deadline)))
-        except PlaywrightTimeoutError as exc:
-            raise BrowserAccessError('알 수 없는 팝업: 자동으로 닫지 않습니다.') from exc
-        self.notify('키워드 알림 팝업 감지')
-        # Both are the site's explicit dismiss controls. Never click login or consent.
-        controls = (
-            (sheet.locator('button.kwsm-btn.secondary[onclick="kwsmSkip()"]').filter(has_text=re.compile(r'^\s*나중에\s*$')).first, '나중에'),
-            (sheet.locator('button.kwsm-close-x[onclick="kwsmSkip()"]').first, 'X'),
-        )
-        for button, label in controls:
-            if not sheet.is_visible():
+        # The site's own handler may still be loading at navigation commit.
+        if not self.page.evaluate('typeof kwsmSkip === "function"'):
+            return False
+        for selector, label in ((LATER, '나중에'), (CLOSE, 'X')):
+            if not self._popup_visible():
                 return True
+            button = self.page.locator(
+                f'#kwSubModal {selector}:visible:enabled, '
+                f'.kwsm-sheet {selector}:visible:enabled').first
+            if not button.is_visible():
+                continue
             try:
-                button.click(timeout=min(3000, self._remaining(deadline)))
-                sheet.wait_for(state='hidden', timeout=min(2500, self._remaining(deadline)))
-                self.notify(f'키워드 알림 팝업: {label} 선택 · 닫힘 확인')
-                return True
+                button.click(timeout=min(800, self._remaining(deadline)))
+                self.page.locator(POPUP).first.wait_for(
+                    state='hidden', timeout=min(900, self._remaining(deadline)))
+                if not self._popup_visible():
+                    self.notify(f'키워드 알림 팝업: {label} 선택 · 닫힘 확인')
+                    return True
             except PlaywrightTimeoutError:
-                self.notify(f'키워드 알림 팝업: {label} 닫기 미확인')
-        raise BrowserAccessError('키워드 알림 팝업을 닫지 못했습니다. 수집 중단.')
+                pass
+        return False
 
     def _rows_ready(self):
         rows = self.page.locator(ROWS)
@@ -88,17 +93,29 @@ class BrowserFetcher:
             raise BrowserAccessError(f'Chrome HTTP {response.status}: 접근 실패, 재시도하지 않습니다.')
         self.notify('페이지 응답 수신 · 팝업 및 이벤트 목록 확인 중')
         ready_since = None
+        popup_since = None
+        warned = False
         while True:
             self._remaining(deadline)
-            if self._dismiss_keyword_prompt(deadline):
-                ready_since = None
+            if self._popup_visible():
+                if popup_since is None:
+                    popup_since = time.monotonic()
+                    self.notify('키워드 알림 팝업 감지 · 닫기 시도')
+                if self._dismiss_keyword_prompt(deadline):
+                    popup_since = None
+                    ready_since = None
+                elif time.monotonic() - popup_since >= 6 and not warned:
+                    warned = True
+                    self.notify('선택적 알림 팝업 닫힘 미확인 · 공개 목록 확인 계속 (필요 시 직접 X 클릭)')
+            else:
+                popup_since = None
+                warned = False
             if self._rows_ready():
                 ready_since = ready_since or time.monotonic()
-                # Brief quiet window also catches popups inserted just after rows.
+                # Read already-rendered public rows even if this optional
+                # notification remains. Never bypass HTTP/access errors.
                 if time.monotonic() - ready_since >= 1.5:
-                    if self._dismiss_keyword_prompt(deadline):
-                        ready_since = None
-                    else:
+                    if not self._popup_visible() or warned:
                         return self.page.content(), self.page.url
             else:
                 ready_since = None

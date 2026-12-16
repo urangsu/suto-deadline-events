@@ -23,6 +23,15 @@ def fixture(path):
         return '<script>function kwsmSkip(){}</script>' + POPUP + ROWS
     if path == '/unknown':
         return SCRIPT + POPUP.replace('키워드 알림 받기','다른 팝업') + ROWS
+    if path == '/real-modal':
+        return ('<div id="kwSubModal" style="display:none"><div class="kwsm-overlay" onclick="kwsmSkip()"></div>'
+                + POPUP.replace('<h3>키워드 알림 받기</h3>', '<h3 style="display:none">키워드 알림 받기</h3>')
+                + '</div>' + ROWS + '<script>setTimeout(()=>{document.getElementById("kwSubModal").style.display="block"},300);'
+                'setTimeout(()=>{window.kwsmSkip=()=>{document.getElementById("kwSubModal").style.display="none";window.dismissed=true}},1000)</script>')
+    if path == '/duplicate':
+        return SCRIPT.replace("document.querySelector('.kwsm-sheet').style", "document.querySelectorAll('.kwsm-sheet')[1].style") + '<div style="display:none">' + POPUP + '</div>' + POPUP + ROWS
+    if path == '/unrelated':
+        return '<div class="kwsm-sheet"><button onclick="window.bad=true">닫기</button></div>' + ROWS
     if path == '/empty':
         return '<table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
     if path == '/ad':
@@ -85,10 +94,22 @@ class BrowserFetchTests(unittest.TestCase):
         self.assertTrue(any('X 선택' in m for m in self.messages))
     def test_no_popup(self):
         self.assertIn('677287',self.fetch('/plain')); self.assertFalse(any('팝업 감지' in m for m in self.messages))
-    def test_stuck_popup_stops(self):
-        with self.assertRaisesRegex(BrowserAccessError,'팝업을 닫지 못했습니다'): self.fetch('/stuck')
-    def test_unknown_popup_stops(self):
-        with self.assertRaisesRegex(BrowserAccessError,'알 수 없는 팝업'): self.fetch('/unknown')
+    def test_stuck_optional_popup_keeps_public_rows(self):
+        self.assertIn('677287', self.fetch('/stuck'))
+        self.assertTrue(any('닫힘 미확인' in m for m in self.messages))
+    def test_renamed_heading_is_not_a_blocker(self):
+        self.assertIn('677287', self.fetch('/unknown'))
+        self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+    def test_real_modal_hidden_heading_delayed_handler(self):
+        self.assertIn('677287', self.fetch('/real-modal'))
+        self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+        self.assertFalse(self.fetcher.page.locator('#kwSubModal').is_visible())
+    def test_hidden_duplicate_is_ignored(self):
+        self.assertIn('677287', self.fetch('/duplicate'))
+        self.assertTrue(self.fetcher.page.evaluate('window.dismissed'))
+    def test_unrelated_button_is_not_clicked(self):
+        self.assertIn('677287', self.fetch('/unrelated'))
+        self.assertFalse(self.fetcher.page.evaluate('Boolean(window.bad)'))
     def test_access_denied_stops(self):
         for status in (403,429):
             with self.assertRaisesRegex(BrowserAccessError,str(status)): self.fetch('/'+str(status))
