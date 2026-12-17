@@ -179,7 +179,7 @@ def parse_page(html, final_url, target, today, requested):
     return result
 
 
-def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None, stop=None, notify=None):
+def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None, stop=None, notify=None, checkpoint=None):
     stop = stop or (lambda: False)
     pending = {1}
     attempted, seen, rows, signatures = set(), set(), {}, set()
@@ -242,6 +242,8 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
             if duplicate:
                 notes.append(f'{n}쪽: 페이지 간 중복 ID {len(duplicate)}건(목록 변동 가능)')
             rows.update(p.rows)
+            if checkpoint is not None:
+                checkpoint(target, n, p.rows)
             if p.errors:
                 notes.extend(f'{n}쪽: {err}' for err in p.errors)
             else:
