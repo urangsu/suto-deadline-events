@@ -72,7 +72,8 @@ class Outcome:
 
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
               max_pages=40, timeout=75, browser_factory=None, now=None, clock=None,
-              saved_paths=(), captured_on=None, live_suto=True, resume_path=None):
+              saved_paths=(), captured_on=None, live_suto=True, resume_path=None,
+              include_overview=True):
     from batch_journal import BatchJournal
     from multisource import read_saved, combine_imports
     days = dates_between(start, end)
@@ -149,7 +150,7 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
             for _,status in results:
                 if status[1] in SUCCESS:
                     status[1]='부분 수집/검증 필요'
-        paths = save(results, out, stamp)
+        paths = save(results, out, stamp, include_overview=include_overview)
     for path in paths:
         if path is not None:
             notify(f'저장: {path}')
