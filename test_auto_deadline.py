@@ -39,7 +39,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(export_row(row)[6:], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
         status = [TARGET.isoformat(), '확인 범위 완료', 1, '1', 1, '', '']
         with TemporaryDirectory() as tmp:
-            xlsx, txt = save([(p.rows,status)], Path(tmp), 'tracking')
+            xlsx, txt, log = save([(p.rows,status)], Path(tmp), 'tracking')
             book = load_workbook(xlsx)
             for name in ('전체', TARGET.isoformat()):
                 sheet = book[name]
@@ -54,8 +54,8 @@ class Tests(unittest.TestCase):
             book.close()
             with txt.open(encoding='utf-8-sig', newline='') as f:
                 lines = list(csv.reader(f, delimiter='\t'))
-            self.assertEqual(lines[-2], expected)
-            self.assertEqual(lines[-1], export_row(row))
+            self.assertEqual(lines, [expected, export_row(row)])
+            self.assertTrue(log.exists())
     def test_due(self):
         self.assertEqual(parse_due('01.01',date(2026,12,31),date(2027,1,1)),date(2027,1,1))
         self.assertEqual(parse_due('내일',TODAY,TARGET),TARGET)
@@ -72,7 +72,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(rows),2)
         self.assertEqual(status[1],'확인 범위 완료')
         with TemporaryDirectory() as tmp:
-            xlsx,txt=save([(rows,status)],Path(tmp),'test')
+            xlsx,txt,log=save([(rows,status)],Path(tmp),'test')
             book=load_workbook(xlsx)
             self.assertEqual(book['전체'].max_row,3)
             self.assertEqual(book['전체']['F2'].hyperlink.target,'https://www.suto.co.kr/cpevent/101')
@@ -106,10 +106,51 @@ class Tests(unittest.TestCase):
         rows,status=collect(TARGET,TODAY,40,0,1,failed,lambda:TODAY)
         self.assertEqual(status[1],'수집 중단/검증 필요')
         with TemporaryDirectory() as tmp:
-            xlsx,txt=save([(rows,status)],Path(tmp),'test')
+            xlsx,txt,log=save([(rows,status)],Path(tmp),'test')
             self.assertIsNone(xlsx)
-            self.assertTrue(txt.exists())
-            self.assertIn('HTTP 403',txt.read_text(encoding='utf-8-sig'))
+            self.assertIsNone(txt)
+            self.assertIn('HTTP 403',log.read_text(encoding='utf-8-sig'))
+    def test_export_same_source_id_on_different_dates(self):
+        row = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1).rows['677287']
+        other = row.copy()
+        other[0] = '2026-12-16'
+        other[3] = '[다른 주최사] 다른 이벤트'
+        results = [
+            ({'677287': row}, [TARGET.isoformat(),'확인 범위 완료',1,'1',1,'','']),
+            ({'677287': other}, [other[0],'확인 범위 완료',1,'1',1,'','']),
+        ]
+        with TemporaryDirectory() as tmp:
+            xlsx, txt, log = save(results, Path(tmp), 'collision')
+            book = load_workbook(xlsx)
+            self.assertEqual(book['전체'].max_row, 3)
+            self.assertEqual(book['전체']['D3'].value, other[3])
+            self.assertEqual(book[TARGET.isoformat()].max_row, 2)
+            self.assertEqual(book[other[0]].max_row, 2)
+            book.close()
+            with txt.open(encoding='utf-8-sig', newline='') as f:
+                records = list(csv.reader(f, delimiter='\t'))
+            self.assertEqual([len(r) for r in records], [12,12,12])
+            self.assertTrue(log.exists())
+
+    def test_no_results_is_not_confirmed_empty(self):
+        with TemporaryDirectory() as tmp:
+            xlsx, txt, log = save([], Path(tmp), 'not_attempted')
+            self.assertIsNone(xlsx)
+            self.assertIsNone(txt)
+            self.assertIn('미시도', log.read_text(encoding='utf-8-sig'))
+            self.assertEqual(list(Path(tmp).glob('*.xlsx')), [])
+
+    def test_explicit_empty_exports_header_only(self):
+        with TemporaryDirectory() as tmp:
+            status = [TARGET.isoformat(),'명시적 빈 목록 확인',0,'1',1,'','']
+            xlsx, txt, log = save([({}, status)], Path(tmp), 'empty')
+            book = load_workbook(xlsx)
+            self.assertEqual(book['전체'].max_row, 1)
+            book.close()
+            with txt.open(encoding='utf-8-sig', newline='') as f:
+                self.assertEqual(list(csv.reader(f, delimiter='\t')), [HEADERS])
+            self.assertTrue(log.exists())
+
     def test_empty(self):
         html=f'<div id="calendarDays"><span class="selected-date" data-date="{TARGET}"></span></div><table><tbody id="target_tbody"><tr><td>등록된 이벤트가 없습니다.</td></tr></tbody></table>'
         rows,status=collect(TARGET,TODAY,40,0,1,lambda url,t:(html,url),lambda:TODAY)
