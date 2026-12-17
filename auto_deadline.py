@@ -283,7 +283,7 @@ def style_sheet(sheet, widths):
             cell.alignment = Alignment(wrap_text=False, vertical='center')
 
 
-def save(results, out, stamp):
+def save(results, out, stamp, *, include_overview=True):
     results = list(results)
     out.mkdir(parents=True, exist_ok=True)
     book = Workbook()
@@ -296,7 +296,7 @@ def save(results, out, stamp):
     # Export observations as-is; semantic merging belongs upstream, never to a
     # dictionary keyed by a source-specific ID. Preserve across dates/sources.
     allrows = [row for rows, _ in results for row in rows.values()]
-    groups = [('전체', allrows)] + [(status[0], list(rows.values())) for rows, status in results]
+    groups = ([('전체', allrows)] if include_overview else []) + [(status[0], list(rows.values())) for rows, status in results]
     for name, rows in groups:
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
@@ -365,6 +365,7 @@ def main():
     ap.add_argument('--captured-on', type=date.fromisoformat, help='HTML 상대 마감일 기준 캡처일 YYYY-MM-DD')
     ap.add_argument('--allow-suto-live', action='store_true', help='사이트의 명시적 자동 수집 허용 확인 시에만 사용')
     ap.add_argument('--resume', type=Path, help='이전 작업의 SQLite 체크포인트 경로')
+    ap.add_argument('--include-overview', action='store_true', help='정적 전체 탭도 저장 (Google Sheets 작업 원장에서는 비권장)')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
         ap.error('max-pages 1~200, interval 5~120, timeout 1~120')
@@ -384,7 +385,8 @@ def main():
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
                         timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
-                        saved_paths=args.saved, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume)
+                        saved_paths=args.saved, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
+                        include_overview=args.include_overview)
     return 0 if outcome.complete else 2
 
 
