@@ -80,6 +80,7 @@ class App:
         self.recovery_label = tk.StringVar(value='새 배치')
         self.captured_on = tk.StringVar(value=today)
         self.live_suto = tk.BooleanVar(value=False)
+        self.live_eventskr = tk.BooleanVar(value=False)
         self.overview = tk.BooleanVar(value=False)
         self.interval = tk.IntVar(value=DEFAULT_INTERVAL)
         self.out = tk.StringVar(value=str(DEFAULT_OUT))
@@ -138,8 +139,10 @@ class App:
         recover=ttk.Button(settings,text='SQLite 선택/해제',command=self.choose_recovery);recover.grid(row=8,column=2,sticky='ew');self.locked.append(recover)
         live=ttk.Checkbutton(settings,text='슈퍼투데이 자동 수집 (사이트의 명시적 허용 확인 시만)',variable=self.live_suto)
         live.grid(row=9,column=0,columnspan=3,sticky='w',pady=(6,0));self.locked.append(live)
+        extra=ttk.Checkbutton(settings,text='이벤트코리아 자동 수집 (허용 확인 + robots.txt 검사)',variable=self.live_eventskr)
+        extra.grid(row=10,column=0,columnspan=3,sticky='w');self.locked.append(extra)
         overview=ttk.Checkbutton(settings,text='정적 전체 탭 추가 (Sheets는 날짜별 탭만 권장)',variable=self.overview)
-        overview.grid(row=10,column=0,columnspan=3,sticky='w');self.locked.append(overview)
+        overview.grid(row=11,column=0,columnspan=3,sticky='w');self.locked.append(overview)
         actions = ttk.Frame(f);actions.grid(row=3,column=0,sticky='ew',pady=(14,10))
         self.start_button = ttk.Button(actions,text='수집 시작',command=self.launch);self.start_button.pack(side='left',ipadx=12,ipady=6)
         self.stop_button = ttk.Button(actions,text='수집 중지',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=8,ipadx=12,ipady=6)
@@ -191,7 +194,7 @@ class App:
             except (sqlite3.Error,ValueError) as exc:
                 messagebox.showerror('복구 파일 확인',str(exc),parent=self.root);return
             self.resume_path=Path(chosen);self.recovery_label.set('이전 배치 선택됨')
-            self.start.set(row[0]);self.end.set(row[1]);self.live_suto.set(False)
+            self.start.set(row[0]);self.end.set(row[1]);self.live_suto.set(False);self.live_eventskr.set(False)
 
     def choose_folder(self):
         chosen=filedialog.askdirectory(initialdir=str(Path.home()),parent=self.root)
@@ -216,17 +219,17 @@ class App:
             start=date.fromisoformat(self.start.get());end=date.fromisoformat(self.end.get());total=validate_range(start,end)
             out=Path(self.out.get());out.mkdir(parents=True,exist_ok=True)
             captured=date.fromisoformat(self.captured_on.get())
-            saved=self.saved_paths;resume=self.resume_path;live=self.live_suto.get();overview=self.overview.get()
-            if not (saved or resume or live): raise ValueError('저장 HTML/JSON 또는 복구 파일을 선택하세요.')
-            if resume and live: raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
+            saved=self.saved_paths;resume=self.resume_path;live=self.live_suto.get();overview=self.overview.get();extra=self.live_eventskr.get()
+            if not (saved or resume or live or extra): raise ValueError('저장 HTML/JSON 또는 복구 파일을 선택하세요.')
+            if resume and (live or extra): raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
         except (ValueError,OSError) as exc:
             messagebox.showerror('설정 확인',str(exc),parent=self.root);return
         self.stop_event=threading.Event(); self.pacer=GuiPacer(self.interval.get(),self.stop_event,lambda m:self.events.put(('status',m)))
         stop_event,pacer=self.stop_event,self.pacer
-        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중' if live else '저장 자료 읽는 중');self.append(f'수집 시작 · {start} ~ {end}')
+        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중' if live else ('이벤트코리아 준비' if extra else '저장 자료 읽는 중'));self.append(f'수집 시작 · {start} ~ {end}')
         def worker():
             try:
-                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview)
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview,live_eventskr=extra)
                 self.events.put(('done',outcome))
             except Exception as exc:
                 self.events.put(('error',f'{type(exc).__name__}: {exc}'))
