@@ -46,7 +46,7 @@ class RangeTests(unittest.TestCase):
     def test_stop_before_start(self):
         with TemporaryDirectory() as tmp:
             o=run_range(TARGET,TARGET,Path(tmp),FastPace(),stop=lambda:True,browser_factory=lambda:self.fail('browser opened'))
-            self.assertTrue(o.stopped);self.assertIsNone(o.paths[0]);self.assertTrue(o.paths[1].exists());self.assertEqual(o.results[0][1][1],'미시도')
+            self.assertTrue(o.stopped);self.assertIsNone(o.paths[0]);self.assertIsNone(o.paths[1]);self.assertTrue(o.paths[2].exists());self.assertEqual(o.results[0][1][1],'미시도')
     def test_range_stop_keeps_first_page(self):
         stop=Event();calls=[]
         def fetch(url,timeout): calls.append(url);return fixture(),url
