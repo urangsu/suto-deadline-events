@@ -71,49 +71,89 @@ class Outcome:
 
 
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
-              max_pages=40, timeout=75, browser_factory=None, now=None, clock=None):
+              max_pages=40, timeout=75, browser_factory=None, now=None, clock=None,
+              saved_paths=(), captured_on=None, live_suto=True, resume_path=None):
+    from batch_journal import BatchJournal
+    from multisource import read_saved, combine_imports
     days = dates_between(start, end)
     stop = stop or (lambda: False)
     notify = notify or (lambda message: None)
     progress = progress or (lambda finished, total, count: None)
     now = now or datetime.now(KST)
     clock = clock or (lambda: datetime.now(KST).date())
-    results = []
-    reason = '이전 날짜 수집 중단'
-    try:
-        if not stop():
-            if browser_factory is None:
-                from browser_fetch import BrowserFetcher
-                browser_factory = lambda: BrowserFetcher(notify=notify)
-            with browser_factory() as fetcher:
-                for target in days:
-                    if stop():
-                        reason = '사용자가 수집 중지'
-                        break
-                    result = collect(target, now.date(), max_pages, pace.interval, timeout,
-                                     fetcher=fetcher, clock=clock, pace=pace, stop=stop, notify=notify)
-                    results.append(result)
-                    notify(f'{target} | {result[1][1]} | {len(result[0])}건' + (f' | {result[1][-1]}' if result[1][-1] else ''))
-                    progress(len(results), len(days), sum(len(r) for r, _ in results))
-                    if stop() or result[1][1] == '사용자 중지':
-                        reason = '사용자가 수집 중지'
-                        break
-                    if result[1][1] == '수집 중단/검증 필요' or clock() != now.date() or (not result[0] and result[1][1] not in SUCCESS):
-                        break
-        else:
-            reason = '사용자가 수집 중지'
-    except KeyboardInterrupt:
-        reason = '사용자가 수집 중지'
-        notify(reason)
-    except Exception as exc:
-        reason = f'Chrome 실행/수집 실패: {type(exc).__name__}: {exc}'
-        notify(reason)
-    for target in days[len(results):]:
-        results.append(({}, [target.isoformat(), '미시도', 0, '', '미확인', '', reason]))
+    out = Path(out)
     stamp = f'{start:%Y%m%d}-{end:%Y%m%d}_{now:%Y%m%d_%H%M%S_%f}'
-    paths = save(results, Path(out), stamp)
+    if resume_path and live_suto:
+        raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다. 저장 자료만 추가하세요.')
+    journal_path = Path(resume_path) if resume_path else out/'.suto-checkpoints'/(stamp+'.sqlite3')
+    results = []
+    records = []
+    messages = []
+    reason = '이전 날짜 수집 중단' if live_suto else '저장 자료 모드: 실시간 목록 미시도'
+    with BatchJournal(journal_path,start,end,resume=bool(resume_path)) as journal:
+        notify(f'작업 복구 파일: {journal_path}')
+        if resume_path:
+            records = journal.recover()
+            messages.append(f'이전 체크포인트 {len(records)}건 복구 (현재 상태 미검증)')
+        for path in saved_paths:
+            if stop():
+                reason = '사용자가 수집 중지'
+                break
+            try:
+                items = [r for r in read_saved(path,captured_on) if start <= r.due <= end]
+                journal.record_import(path,items)
+                records.extend(items)
+                msg = f'{Path(path).name}: 저장 자료 {len(items)}건 (선택 기간; 전체 범위 미검증)'
+            except Exception as exc:
+                msg = f'{Path(path).name}: 가져오기 실패 {type(exc).__name__}: {exc}'
+            messages.append(msg)
+            notify(msg)
+        if resume_path:
+            # Use current journal contents; replacing an imported file must not
+            # leave its previous version in the same batch.
+            records = journal.recover()
+        try:
+            if not stop() and live_suto:
+                if browser_factory is None:
+                    from browser_fetch import BrowserFetcher
+                    browser_factory = lambda: BrowserFetcher(notify=notify)
+                with browser_factory() as fetcher:
+                    for target in days:
+                        if stop():
+                            reason = '사용자가 수집 중지'
+                            break
+                        result = collect(target, now.date(), max_pages, pace.interval, timeout,
+                                         fetcher=fetcher, clock=clock, pace=pace, stop=stop, notify=notify,
+                                         checkpoint=journal.record_page)
+                        results.append(result)
+                        notify(f'{target} | {result[1][1]} | {len(result[0])}건' + (f' | {result[1][-1]}' if result[1][-1] else ''))
+                        progress(len(results), len(days), sum(len(r) for r, _ in results))
+                        if stop() or result[1][1] == '사용자 중지':
+                            reason = '사용자가 수집 중지'
+                            break
+                        if result[1][1] == '수집 중단/검증 필요' or clock() != now.date() or (not result[0] and result[1][1] not in SUCCESS):
+                            break
+            elif stop():
+                reason = '사용자가 수집 중지'
+        except KeyboardInterrupt:
+            reason = '사용자가 수집 중지'
+            notify(reason)
+        except Exception as exc:
+            reason = f'Chrome 실행/수집 실패: {type(exc).__name__}: {exc}'
+            notify(reason)
+        for target in days[len(results):]:
+            results.append(({}, [target.isoformat(), '미시도', 0, '', '미확인', '', reason]))
+        if records or messages:
+            results = combine_imports(results, records, start, end, messages)
+        # A partial/unknown import is not evidence of a complete run.
+        if messages and not records:
+            for _,status in results:
+                if status[1] in SUCCESS:
+                    status[1]='부분 수집/검증 필요'
+        paths = save(results, out, stamp)
     for path in paths:
         if path is not None:
             notify(f'저장: {path}')
+    progress(len(days),len(days),sum(len(r) for r,_ in results))
     complete = all(s[1] in SUCCESS for _, s in results)
     return Outcome(results, paths, complete, stop() or reason == '사용자가 수집 중지')
