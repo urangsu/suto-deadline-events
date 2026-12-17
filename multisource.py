@@ -5,7 +5,7 @@ captures are observations, never evidence of complete site coverage.
 """
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from html import unescape
+from html import unescape, escape
 from pathlib import Path
 import json
 import re
@@ -25,7 +25,7 @@ BASE = {
 HOSTS = {urlsplit(v).hostname.removeprefix("www.") for v in BASE.values()}
 ALIASES = {"k-water": "한국수자원공사", "한국수자원공사": "한국수자원공사"}
 UNKNOWN = "주최사 미확인"
-URL_RE = re.compile(r'https?://[^\s<>"\x27]+', re.I)
+URL_RE = re.compile(r'(?:https?://|(?<![\w/])www\.)[^\s<>"\x27]+', re.I)
 DATE_RE = re.compile(r'(?:(?P<y>20\d{2})\s*(?:년|[./-])\s*)?(?P<m>\d{1,2})\s*(?:월|[./-])\s*(?P<d>\d{1,2})(?:\s*일)?')
 TRACKING = {"fbclid", "igsh", "igshid", "gclid"}
 
@@ -36,7 +36,7 @@ def norm(value):
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", clean(value)).casefold())
 
 def organizer_name(value):
-    value = clean(value).strip("[] ")
+    value = unicodedata.normalize("NFKC",clean(value)).strip("[] ")
     value = re.sub(r"^(?:주최자?|주관기관)\s*[:：]\s*", "", value).strip()
     return ALIASES.get(value.casefold(), value) or UNKNOWN
 
@@ -114,7 +114,7 @@ def kind_of(url):
     if host=="naver.me":
         return "short" if path.strip("/") else ""
     if host=="docs.google.com":
-        return "form" if re.search(r"/forms/(?:u/\d+/)?d/(?:e/)?[^/]+",path) else ""
+        return "form" if re.search(r"/forms/(?:u/\d+/)?d/(?:e/)?[^/]+",path) and not path.endswith("/edit") else ""
     if host in ("blog.naver.com","m.blog.naver.com"):
         return "post" if re.search(r"/[^/]+/\d+",path) or dict(parse_qsl(u.query)).get("logNo") else ""
     if host in ("facebook.com","m.facebook.com"):
@@ -317,10 +317,11 @@ def detail_link(raw,base):
 def make(source,due,host,title,kind="",prize="",fallback="",platform="",body="",refs=()):
     if not due or not clean(title): return None
     host,title=title_parts(title,host)
-    if not prize:
-        text=BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)
-        match=re.search(r"(?:이벤트\s*경품|경품)\s*[:：-]?\s*(.+?)(?=\s*[✅✔※]|\s*(?:당첨자\s*발표|이벤트\s*기간|참여\s*기간|유의사항)\b|$)",text)
-        prize=clean(match[1]) if match else ""
+    text=BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)
+    # Prefer an explicit prize heading, not incidental phrases like 경품 응모.
+    match=re.search(r"(?:이벤트\s*경품\s*[:：-]?|경품\s*[:：-])\s*(.+?)(?=\s*[✅✔※]|\s*(?:당첨자\s*발표|이벤트\s*기간|참여\s*기간|유의사항)\b|$)",text)
+    if match and clean(match[1]):
+        prize=clean(match[1])
     if not title: return None
     return Record(source,due,host,title,platform or "미확인",kind or "미확인",prize or "미확인",fallback,extract_links(body,fallback or BASE[source]),clean(BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)),time_hint(BeautifulSoup(body or "","html.parser").get_text("\n",strip=True)),list(refs))
 
@@ -374,13 +375,25 @@ def import_capture(data):
     def pick(cls):
         return next((s for s in selections if cls in s.get("element",{}).get("attrs",{}).get("class","").split()),None)
     def value(s): return clean(s.get("text","")) if s else ""
+    def scoped_body(s):
+        if not s: return ""
+        # Capture text plus observed attributes inside the selected content only.
+        fragments=[escape(s.get("text",""))]
+        for node in s.get("domSample",{}).get("nodes",[]):
+            attrs=node.get("a",{})
+            keep={k:str(v) for k,v in attrs.items()
+                  if k in ("href","data-url","data-href","data-link","onclick") and isinstance(v,str)}
+            if keep:
+                rendered=" ".join(k+'="'+escape(v,quote=True)+'"' for k,v in keep.items())
+                fragments.append("<a "+rendered+">"+escape(node.get("v",""))+"</a>")
+        return "<div>"+"<br>".join(fragments)+"</div>"
     result=[]
     host=urlsplit(source_url).hostname or ""
     if host=="events.kr" and "/event.php" in source_url:
         title=next((value(s) for s in selections if s["element"]["tag"]=="h1"),"")
         org=next((re.sub(r"^주최\s*","",value(s)) for s in selections if "event-fact" in s["element"]["attrs"].get("class","") and value(s).startswith("주최")),"")
         period=next((value(s) for s in selections if any("bi-calendar-event" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
-        body=value(pick("desc-section"))
+        body=scoped_body(pick("desc-section"))
         platform=next((value(s) for s in selections if value(s) in ("인스타그램","유튜브","네이버 블로그","홈페이지","페이스북")),"")
         category=next((value(s) for s in selections if any("bi-tag" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
         r=make("eventskr",deadline(period,captured),org,title,kind=category,platform=platform,body=body,refs=(source_url,))
@@ -401,7 +414,7 @@ def import_capture(data):
                    refs=(source_url,))
             if r: result.append(r)
     elif host.endswith("tippingkorea.co.kr"):
-        body=value(pick("text-view-textarea"));title=value(pick("quick-banner-view-tit"))
+        body=scoped_body(pick("text-view-textarea"));title=value(pick("quick-banner-view-tit"))
         org=next((value(s) for s in selections if value(s).startswith("주최자") and len(value(s))<120),"")
         period=next((value(s) for s in selections if s["element"]["tag"]=="span" and "~" in value(s) and DATE_RE.search(value(s))),"")
         prize=", ".join(value(s) for s in selections if "keyword-item" in s["element"]["attrs"].get("class","").split() and not re.search(r"\d+\s*명",value(s)))
