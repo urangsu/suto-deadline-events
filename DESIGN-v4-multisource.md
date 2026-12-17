@@ -72,7 +72,7 @@ range_runner.py에 소스별 결과 병합 경계를 추가하되 collect/Browse
 
 ## 8. 구현 순서/검증 게이트
 
-- [x] 1단계: v3.4 기준 브랜치, 12열 Excel/TXT projection 및 행 높이/필터 조정, 기존 exporter regression 수정. 테스트 실행은 별도 확인.
+- [x] 1단계: v3.4 기준 브랜치, 12열 Excel/TXT projection 및 행 높이/필터 조정, 기존 exporter regression 수정. 출력 함수의 격리 스모크 테스트 통과(12열, 기록 보존, 링크, 필터, 행 높이, 줄바꿈, TXT, 실패/빈 목록 저장). 저장소 전체 회귀 및 macOS 실행 테스트는 미실행.
 - [ ] 2단계: 공통 EventRecord / LinkCandidate / resolver / merge pure functions; 로컬 fixture 기반 단위 테스트.
 - [ ] 3단계: EventsKR 공개 목록·상세 adapter; 캡처 외 실제 전체 href/페이지 검증 및 이용 조건 확인.
 - [ ] 4단계: Tipping 목록·모달 text-view adapter; 정상 공개 탐색과 실제 모달 URL 확인.
