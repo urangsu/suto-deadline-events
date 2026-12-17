@@ -63,8 +63,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title('SUTO 마감수집')
-        root.geometry('760x660')
-        root.minsize(640, 590)
+        root.geometry('800x790')
+        root.minsize(700, 700)
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.events = queue.Queue()
         self.stop_event = None
@@ -73,7 +73,13 @@ class App:
         self.closing = False
         today = datetime.now(KST).date().isoformat()
         self.start = tk.StringVar(value=today)
-        self.end = tk.StringVar(value=today)
+        self.end = tk.StringVar(value=(date.fromisoformat(today)+timedelta(days=2)).isoformat())
+        self.saved_paths = ()
+        self.resume_path = None
+        self.saved_label = tk.StringVar(value='저장 자료 없음')
+        self.recovery_label = tk.StringVar(value='새 배치')
+        self.captured_on = tk.StringVar(value=today)
+        self.live_suto = tk.BooleanVar(value=False)
         self.interval = tk.IntVar(value=DEFAULT_INTERVAL)
         self.out = tk.StringVar(value=str(DEFAULT_OUT))
         self.status = tk.StringVar(value='수집 대기')
@@ -106,7 +112,7 @@ class App:
             self.locked.extend((entry, picker))
         presets = ttk.Frame(settings)
         presets.grid(row=2, column=1, columnspan=2, sticky='w', pady=(4,6))
-        for label, a, b in [('오늘',0,0), ('내일',1,1), ('오늘~모레',0,2)]:
+        for label, a, b in [('오늘',0,0), ('내일',1,1), ('모레',2,2), ('오늘~모레',0,2)]:
             button = ttk.Button(presets, text=label, command=lambda x=a,y=b: self.preset(x,y))
             button.pack(side='left', padx=(0,4)); self.locked.append(button)
         ttk.Label(settings, textvariable=self.range_text).grid(row=3, column=1, columnspan=2, sticky='w')
@@ -120,6 +126,17 @@ class App:
         ttk.Label(settings, text='저장 위치').grid(row=5, column=0, sticky='w', pady=5)
         out_entry = ttk.Entry(settings,textvariable=self.out,state='readonly');out_entry.grid(row=5,column=1,sticky='ew')
         browse = ttk.Button(settings,text='변경',command=self.choose_folder);browse.grid(row=5,column=2,padx=(8,0));self.locked.append(browse)
+        ttk.Label(settings,text='저장 자료').grid(row=6,column=0,sticky='w',pady=4)
+        ttk.Label(settings,textvariable=self.saved_label).grid(row=6,column=1,sticky='w')
+        choose=ttk.Button(settings,text='HTML/JSON 선택',command=self.choose_saved);choose.grid(row=6,column=2,sticky='ew');self.locked.append(choose)
+        ttk.Label(settings,text='HTML 캡처일').grid(row=7,column=0,sticky='w',pady=4)
+        cap=ttk.Entry(settings,textvariable=self.captured_on,width=16);cap.grid(row=7,column=1,sticky='ew');self.locked.append(cap)
+        ttk.Label(settings,text='JSON은 자체 캡처일 사용').grid(row=7,column=2,sticky='w')
+        ttk.Label(settings,text='복구 파일').grid(row=8,column=0,sticky='w',pady=4)
+        ttk.Label(settings,textvariable=self.recovery_label).grid(row=8,column=1,sticky='w')
+        recover=ttk.Button(settings,text='SQLite 선택/해제',command=self.choose_recovery);recover.grid(row=8,column=2,sticky='ew');self.locked.append(recover)
+        live=ttk.Checkbutton(settings,text='슈퍼투데이 자동 수집 (사이트의 명시적 허용 확인 시만)',variable=self.live_suto)
+        live.grid(row=9,column=0,columnspan=3,sticky='w',pady=(6,0));self.locked.append(live)
         actions = ttk.Frame(f);actions.grid(row=3,column=0,sticky='ew',pady=(14,10))
         self.start_button = ttk.Button(actions,text='수집 시작',command=self.launch);self.start_button.pack(side='left',ipadx=12,ipady=6)
         self.stop_button = ttk.Button(actions,text='수집 중지',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=8,ipadx=12,ipady=6)
@@ -150,6 +167,29 @@ class App:
         value=max(MIN_INTERVAL,min(MAX_INTERVAL,self.interval.get()+n));self.interval.set(value)
         if self.pacer: self.pacer.set_interval(value)
 
+    def choose_saved(self):
+        self.saved_paths=tuple(Path(p) for p in filedialog.askopenfilenames(parent=self.root,
+            title='저장한 공개 이벤트 HTML 또는 MIA JSON',
+            filetypes=[('이벤트 자료','*.html *.htm *.json'),('모든 파일','*')]))
+        self.saved_label.set(f'{len(self.saved_paths)}개 파일 선택' if self.saved_paths else '저장 자료 없음')
+
+    def choose_recovery(self):
+        if self.resume_path:
+            self.resume_path=None; self.recovery_label.set('새 배치'); return
+        chosen=filedialog.askopenfilename(parent=self.root,title='기존 배치 복구 파일',
+            initialdir=str(Path(self.out.get())/'.suto-checkpoints'),filetypes=[('SQLite','*.sqlite3')])
+        if chosen:
+            import sqlite3
+            try:
+                with sqlite3.connect(Path(chosen).resolve().as_uri()+'?mode=ro',uri=True) as db:
+                    row=db.execute('SELECT start,end FROM batch WHERE id=1').fetchone()
+                if not row: raise ValueError('배치 정보 없음')
+                validate_range(date.fromisoformat(row[0]),date.fromisoformat(row[1]))
+            except (sqlite3.Error,ValueError) as exc:
+                messagebox.showerror('복구 파일 확인',str(exc),parent=self.root);return
+            self.resume_path=Path(chosen);self.recovery_label.set('이전 배치 선택됨')
+            self.start.set(row[0]);self.end.set(row[1]);self.live_suto.set(False)
+
     def choose_folder(self):
         chosen=filedialog.askdirectory(initialdir=str(Path.home()),parent=self.root)
         if chosen: self.out.set(chosen)
@@ -172,14 +212,18 @@ class App:
         try:
             start=date.fromisoformat(self.start.get());end=date.fromisoformat(self.end.get());total=validate_range(start,end)
             out=Path(self.out.get());out.mkdir(parents=True,exist_ok=True)
+            captured=date.fromisoformat(self.captured_on.get())
+            saved=self.saved_paths;resume=self.resume_path;live=self.live_suto.get()
+            if not (saved or resume or live): raise ValueError('저장 HTML/JSON 또는 복구 파일을 선택하세요.')
+            if resume and live: raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
         except (ValueError,OSError) as exc:
             messagebox.showerror('설정 확인',str(exc),parent=self.root);return
         self.stop_event=threading.Event(); self.pacer=GuiPacer(self.interval.get(),self.stop_event,lambda m:self.events.put(('status',m)))
         stop_event,pacer=self.stop_event,self.pacer
-        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중');self.append(f'수집 시작 · {start} ~ {end}')
+        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중' if live else '저장 자료 읽는 중');self.append(f'수집 시작 · {start} ~ {end}')
         def worker():
             try:
-                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))))
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,captured_on=captured,live_suto=live,resume_path=resume)
                 self.events.put(('done',outcome))
             except Exception as exc:
                 self.events.put(('error',f'{type(exc).__name__}: {exc}'))
