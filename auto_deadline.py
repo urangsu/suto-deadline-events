@@ -19,7 +19,15 @@ from request_pacer import RequestPacer, DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTE
 BASE = 'https://www.suto.co.kr'
 KST = ZoneInfo('Asia/Seoul')
 ROOT = Path(__file__).resolve().parent
-HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '버드 제출', '버드', '기타 제출', '기타']
+HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '응모 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
+# Keep v3.4 collector row layout unchanged; only project it at export.
+EXPORT_COLUMNS = (0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16)
+
+
+def export_row(row):
+    if len(row) != 17:
+        raise ValueError('v3.4 내부 행 형식(17열) 불일치')
+    return [row[i] for i in EXPORT_COLUMNS]
 
 
 def clean(value):
@@ -255,16 +263,19 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
 
 def style_sheet(sheet, widths):
     sheet.freeze_panes = 'A2'
-    sheet.auto_filter.ref = sheet.dimensions
+    # No automatic filter: all events must be visible by default.
+    sheet.auto_filter.ref = None
+    sheet.sheet_format.defaultRowHeight = 15.75
     for cell, width in zip(sheet[1], widths):
         sheet.column_dimensions[cell.column_letter].width = width
         cell.fill = PatternFill('solid', fgColor='14665B')
         cell.font = Font(color='FFFFFF', bold=True)
     for line in sheet.iter_rows(min_row=2):
+        sheet.row_dimensions[line[0].row].height = 15.75
         for cell in line:
             if isinstance(cell.value, str):
                 cell.data_type = 's'
-            cell.alignment = Alignment(wrap_text=True, vertical='top')
+            cell.alignment = Alignment(wrap_text=False, vertical='center')
 
 
 def save(results, out, stamp):
@@ -284,11 +295,12 @@ def save(results, out, stamp):
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
         for row in rows.values():
-            sheet.append(row)
+            sheet.append(export_row(row))
             link = sheet.cell(sheet.max_row, 6)
-            link.hyperlink = row[5]
-            link.style = 'Hyperlink'
-        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 20, 14, 16, 14, 35, 14, 35, 14, 35, 14, 35])
+            if row[5]:
+                link.hyperlink = row[5]
+                link.style = 'Hyperlink'
+        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 14, 35, 14, 35, 35, 35])
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
@@ -303,7 +315,7 @@ def save(results, out, stamp):
         writer.writerows(status for _, status in results)
         writer.writerow([])
         writer.writerow(HEADERS)
-        writer.writerows(allrows.values())
+        writer.writerows(export_row(row) for row in allrows.values())
     return xlsx, txt
 
 
