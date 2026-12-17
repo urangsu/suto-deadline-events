@@ -261,6 +261,11 @@ def compatible(a,b):
         return False
     if a.deadline_time and b.deadline_time and a.deadline_time!=b.deadline_time:
         return False
+    # Generic titles are not sufficient when explicit participation methods conflict.
+    method=lambda r: {k for k,pattern in (("survey",r"설문|만족도"),("quiz",r"퀴즈"),("comment",r"댓글"),("vote",r"투표")) if re.search(pattern,r.kind+" "+r.title)}
+    x,y=method(a),method(b)
+    if x and y and x.isdisjoint(y):
+        return False
     if any(x and y and x!=y for x,y in zip(a.tracking,b.tracking)):
         return False
     # A same-source pair with distinct detail URLs can be two real events.
@@ -317,7 +322,7 @@ def make(source,due,host,title,kind="",prize="",fallback="",platform="",body="",
         match=re.search(r"(?:이벤트\s*경품|경품)\s*[:：-]?\s*(.+?)(?=\s*[✅✔※]|\s*(?:당첨자\s*발표|이벤트\s*기간|참여\s*기간|유의사항)\b|$)",text)
         prize=clean(match[1]) if match else ""
     if not title: return None
-    return Record(source,due,host,title,platform or "미확인",kind or "미확인",prize or "미확인",fallback,extract_links(body,BASE[source]),clean(BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)),time_hint(BeautifulSoup(body or "","html.parser").get_text("\n",strip=True)),list(refs))
+    return Record(source,due,host,title,platform or "미확인",kind or "미확인",prize or "미확인",fallback,extract_links(body,fallback or BASE[source]),clean(BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)),time_hint(BeautifulSoup(body or "","html.parser").get_text("\n",strip=True)),list(refs))
 
 def import_html(html,source_url="",captured=None):
     """Read saved public HTML. No fetching or simulated participation."""
@@ -333,7 +338,7 @@ def import_html(html,source_url="",captured=None):
         append(make("eventskr",deadline(node_text(meta.parent) if meta else "",captured),host,node_text(soup.select_one(".event-header h1")),node_text(category.parent) if category else "",fallback=detail_link(source_url,BASE["eventskr"]),body=str(body)))
     for tr in soup.select("tr.event-list-row"):
         title=tr.select_one(".event-title-text"); prize=tr.select_one(".event-prize"); link=tr.select_one("a.event-list-link[href]")
-        append(make("eventskr",deadline(node_text(tr.select_one(".deadline-badge")),captured),node_text(tr.select_one(".event-host")),node_text(title),node_text(tr.select_one(".event-category-cell")),clean(prize.get("data-bs-original-title") or node_text(prize)) if prize else "",detail_link(link["href"],BASE["eventskr"]) if link else ""))
+        append(make("eventskr",deadline(node_text(tr.select_one(".deadline-badge")),captured),node_text(tr.select_one(".event-host")),(title.get("title") or node_text(title)) if title else "",node_text(tr.select_one(".event-category-cell")),clean(prize.get("data-bs-original-title") or node_text(prize)) if prize else "",detail_link(link["href"],BASE["eventskr"]) if link else ""))
     for tr in soup.select(".list_row.eh-news-row"):
         title=tr.select_one(".list_subject")
         if not title: continue
@@ -448,11 +453,12 @@ def combine_imports(results, records, start, end, messages=()):
             new=list(status)
             if messages:
                 new[-1]=" / ".join(filter(None,[new[-1],*messages]))
-            output.append((rows,new))
+            output.append(({key:as_row(from_suto(row)) for key,row in rows.items()},new))
             continue
         merged=merge_records([from_suto(row) for row in rows.values()]+grouped[day])
         new=list(status)
-        new[1]="부분 수집/검증 필요"
+        if new[1]!="사용자 중지":
+            new[1]="부분 수집/검증 필요"
         new[2]=len(merged)
         new[-1]=" / ".join(filter(None,[new[-1],f"저장 자료 {len(grouped[day])}건 / 통합 {len(merged)}건 (전체 범위·원문 미검증)",*messages]))
         # Enumeration is a transient storage key, not event identity.
