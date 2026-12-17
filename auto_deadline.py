@@ -279,6 +279,7 @@ def style_sheet(sheet, widths):
 
 
 def save(results, out, stamp):
+    results = list(results)
     out.mkdir(parents=True, exist_ok=True)
     book = Workbook()
     report = book.active
@@ -287,14 +288,14 @@ def save(results, out, stamp):
     for _, status in results:
         report.append(status)
     style_sheet(report, [16, 26, 15, 28, 18, 25, 95])
-    allrows = {}
-    for rows, _ in results:
-        allrows.update(rows)
-    groups = [('전체', allrows)] + [(status[0], rows) for rows, status in results]
+    # Export observations as-is; semantic merging belongs upstream, never to a
+    # dictionary keyed by a source-specific ID. Preserve across dates/sources.
+    allrows = [row for rows, _ in results for row in rows.values()]
+    groups = [('전체', allrows)] + [(status[0], list(rows.values())) for rows, status in results]
     for name, rows in groups:
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
-        for row in rows.values():
+        for row in rows:
             sheet.append(export_row(row))
             link = sheet.cell(sheet.max_row, 6)
             if row[5]:
@@ -304,19 +305,26 @@ def save(results, out, stamp):
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
-    # A failed zero-row run is a diagnostic, not an empty successful workbook.
-    if allrows or all(status[1] == '명시적 빈 목록 확인' for _, status in results):
+    log = out/(stem+'.log')
+    # Empty input is not positive evidence of a successful empty collection.
+    confirmed_empty = bool(results) and all(
+        status[1] == '명시적 빈 목록 확인' for _, status in results
+    )
+    if allrows or confirmed_empty:
         book.save(xlsx)
+        with txt.open('w', encoding='utf-8-sig', newline='') as f:
+            writer = csv.writer(f, delimiter='\t')
+            writer.writerow(HEADERS)
+            writer.writerows(export_row(row) for row in allrows)
     else:
-        xlsx = None
-    with txt.open('w', encoding='utf-8-sig', newline='') as f:
+        xlsx = txt = None
+    with log.open('w', encoding='utf-8-sig', newline='') as f:
         writer = csv.writer(f, delimiter='\t')
         writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
         writer.writerows(status for _, status in results)
-        writer.writerow([])
-        writer.writerow(HEADERS)
-        writer.writerows(export_row(row) for row in allrows.values())
-    return xlsx, txt
+        if not results:
+            writer.writerow(['', '미시도', 0, '', '미확인', '', '수집 결과 없음: 정상 빈 목록으로 판단하지 않음'])
+    return xlsx, txt, log
 
 
 def main():
