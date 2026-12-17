@@ -121,6 +121,26 @@ class MultiTests(unittest.TestCase):
             self.assertEqual(len(recovered.results[0][0]),1)
             self.assertFalse(recovered.complete)
 
+    def test_date_tabs_only(self):
+        with TemporaryDirectory() as tmp:
+            out=Path(tmp); source=out/"detail.html"; source.write_text(EVENTSKR,encoding="utf-8")
+            o=run_range(DAY,DAY,out,FastPace(),saved_paths=[source],live_suto=False,
+                        include_overview=False,now=datetime(2026,12,17,tzinfo=KST))
+            book=load_workbook(o.paths[0])
+            self.assertEqual(book.sheetnames,["수합 현황",DAY.isoformat()])
+            book.close()
+
+    def test_mia_href_only(self):
+        capture={"page":{"url":"https://events.kr/event.php"},"capturedAt":"2026-12-17T12:00:00Z","selections":[
+            {"element":{"tag":"h1","attrs":{}},"text":"지학사 소원"},
+            {"element":{"tag":"div","attrs":{"class":"event-fact"}},"text":"주최 지학사"},
+            {"element":{"tag":"div","attrs":{}},"text":"2026년 12월 17일 ~ 12월 27일","domSample":{"nodes":[{"a":{"class":"bi-calendar-event"}}]}},
+            {"element":{"tag":"div","attrs":{"class":"desc-section"}},"text":"댓글로 응모하기",
+             "domSample":{"nodes":[{"a":{"href":INSTAGRAM},"v":"응모하기"}]}}
+        ]}
+        r,=import_capture(capture)
+        self.assertEqual(r.choose()[0],INSTAGRAM)
+
     def test_journal_page_recovery(self):
         with TemporaryDirectory() as tmp:
             p=Path(tmp)/"batch.sqlite3"
