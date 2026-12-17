@@ -299,7 +299,7 @@ def merge_records(records):
         a.body=clean(a.body+" "+r.body)
         a.deadline_time=a.deadline_time or r.deadline_time
         a.tracking=tuple(x or y for x,y in zip(a.tracking,r.tracking))
-        a.refs.extend([r.source]+r.refs)
+        a.refs.extend([r.source]+([r.fallback] if r.fallback else [])+r.refs)
         a.review.extend(r.review)
     return result
 
