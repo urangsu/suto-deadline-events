@@ -109,8 +109,10 @@ def kind_of(url):
         return "post" if (path=="/watch" and dict(parse_qsl(u.query)).get("v")) or re.search(r"/(?:shorts|post|live)/[^/]+",path) else ""
     if host == "youtu.be":
         return "post" if path.strip("/") else ""
-    if host in ("forms.gle","form.naver.com","naver.me"):
+    if host in ("forms.gle","form.naver.com"):
         return "form" if path.strip("/") else ""
+    if host=="naver.me":
+        return "short" if path.strip("/") else ""
     if host=="docs.google.com":
         return "form" if re.search(r"/forms/(?:u/\d+/)?d/(?:e/)?[^/]+",path) else ""
     if host in ("blog.naver.com","m.blog.naver.com"):
@@ -140,9 +142,9 @@ def extract_links(body, base=""):
         context = clean(context)
         if not kind or kind == "aggregate" or re.search(r"개인정보|공유하기|광고|이용약관",context[:80]):
             return
-        if kind == "other" and not re.search(r"응모|신청|참여|설문|제출|투표|이벤트",context):
+        if kind in ("other","short") and not re.search(r"응모|신청|참여|설문|제출|투표|이벤트",context):
             return
-        role = "auth" if re.search(r"인증|완료.*제출",context) and kind in ("form","other") else "entry"
+        role = "auth" if re.search(r"인증|완료.*제출",context) and kind in ("form","other","short") else "entry"
         item = Candidate(url,kind,role,context[:160])
         key = canonical(url)
         old = found.get(key)
@@ -310,6 +312,10 @@ def detail_link(raw,base):
 def make(source,due,host,title,kind="",prize="",fallback="",platform="",body="",refs=()):
     if not due or not clean(title): return None
     host,title=title_parts(title,host)
+    if not prize:
+        text=BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)
+        match=re.search(r"(?:이벤트\s*경품|경품)\s*[:：-]?\s*(.+?)(?=\s*[✅✔※]|\s*(?:당첨자\s*발표|이벤트\s*기간|참여\s*기간|유의사항)\b|$)",text)
+        prize=clean(match[1]) if match else ""
     if not title: return None
     return Record(source,due,host,title,platform or "미확인",kind or "미확인",prize or "미확인",fallback,extract_links(body,BASE[source]),clean(BeautifulSoup(body or "","html.parser").get_text(" ",strip=True)),time_hint(BeautifulSoup(body or "","html.parser").get_text("\n",strip=True)),list(refs))
 
@@ -370,8 +376,25 @@ def import_capture(data):
         org=next((re.sub(r"^주최\s*","",value(s)) for s in selections if "event-fact" in s["element"]["attrs"].get("class","") and value(s).startswith("주최")),"")
         period=next((value(s) for s in selections if any("bi-calendar-event" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
         body=value(pick("desc-section"))
-        r=make("eventskr",deadline(period,captured),org,title,body=body,refs=(source_url,))
+        platform=next((value(s) for s in selections if value(s) in ("인스타그램","유튜브","네이버 블로그","홈페이지","페이스북")),"")
+        category=next((value(s) for s in selections if any("bi-tag" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
+        r=make("eventskr",deadline(period,captured),org,title,kind=category,platform=platform,body=body,refs=(source_url,))
         if r: result.append(r)
+    elif host=="events.kr":
+        # Reconstruct only selected event rows; MIA may redact detail query.
+        for s in selections:
+            if "event-list-row" not in s.get("element",{}).get("attrs",{}).get("class","").split():
+                continue
+            nodes=s.get("domSample",{}).get("nodes",[])
+            def fragment(cls):
+                return next((n for n in nodes if cls in n.get("a",{}).get("class","").split()),{})
+            prize=fragment("event-prize")
+            r=make("eventskr",deadline(fragment("deadline-badge").get("v",""),captured),
+                   fragment("event-host").get("v",""),fragment("event-title-text").get("v",""),
+                   fragment("category-badge").get("v",""),prize.get("a",{}).get("data-bs-original-title",""),
+                   detail_link(fragment("event-list-link").get("a",{}).get("href",""),BASE["eventskr"]),
+                   refs=(source_url,))
+            if r: result.append(r)
     elif host.endswith("tippingkorea.co.kr"):
         body=value(pick("text-view-textarea"));title=value(pick("quick-banner-view-tit"))
         org=next((value(s) for s in selections if value(s).startswith("주최자") and len(value(s))<120),"")
@@ -406,3 +429,32 @@ def read_saved(path,captured=None):
         p=parse_page(raw,url,target,captured,page_number(params))
         return [from_suto(row) for row in p.rows.values()]
     return import_html(raw,url,captured)
+
+
+def combine_imports(results, records, start, end, messages=()):
+    """Merge offline observations into dated legacy results, preserving coverage.
+
+    Offline fragments never prove a complete site/date traversal.
+    """
+    grouped = {}
+    for r in records:
+        if start <= r.due <= end:
+            grouped.setdefault(r.due.isoformat(),[]).append(r)
+    output=[]
+    for rows,status in results:
+        day=status[0]
+        if day not in grouped:
+            # No selected-date observation is not an empty-list confirmation.
+            new=list(status)
+            if messages:
+                new[-1]=" / ".join(filter(None,[new[-1],*messages]))
+            output.append((rows,new))
+            continue
+        merged=merge_records([from_suto(row) for row in rows.values()]+grouped[day])
+        new=list(status)
+        new[1]="부분 수집/검증 필요"
+        new[2]=len(merged)
+        new[-1]=" / ".join(filter(None,[new[-1],f"저장 자료 {len(grouped[day])}건 / 통합 {len(merged)}건 (전체 범위·원문 미검증)",*messages]))
+        # Enumeration is a transient storage key, not event identity.
+        output.append(({i:as_row(r) for i,r in enumerate(merged)},new))
+    return output
