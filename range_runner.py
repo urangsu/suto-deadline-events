@@ -154,6 +154,6 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
     for path in paths:
         if path is not None:
             notify(f'저장: {path}')
-    progress(len(days),len(days),sum(len(r) for r,_ in results))
+    progress(sum(s[1]!='미시도' for _,s in results),len(days),sum(len(r) for r,_ in results))
     complete = all(s[1] in SUCCESS for _, s in results)
     return Outcome(results, paths, complete, stop() or reason == '사용자가 수집 중지')
