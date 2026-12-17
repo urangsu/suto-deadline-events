@@ -4,7 +4,7 @@ from datetime import date
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from openpyxl import load_workbook
-from auto_deadline import HEADERS, parse_page, collect, source_url, parse_due, save
+from auto_deadline import HEADERS, parse_page, collect, source_url, parse_due, save, export_row
 
 TODAY = date(2026, 12, 14)
 TARGET = date(2026, 12, 15)
@@ -30,10 +30,13 @@ class Tests(unittest.TestCase):
     def test_export_tracking_columns(self):
         p = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1)
         row = p.rows['677287']
-        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '버드 제출', '버드', '기타 제출', '기타']
+        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '응모 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
         self.assertEqual(HEADERS, expected)
         self.assertEqual(len(row), 17)
         self.assertEqual(row[7:], ['50', '677287'] + ['']*8)
+        self.assertEqual(export_row(row), row[:6] + ['']*6)
+        row[9:] = ['O', '다츠 답변', 'X', '뮤즈 답변', 'O', '버드 답변', '기록1', '기록2']
+        self.assertEqual(export_row(row)[6:], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
         status = [TARGET.isoformat(), '확인 범위 완료', 1, '1', 1, '', '']
         with TemporaryDirectory() as tmp:
             xlsx, txt = save([(p.rows,status)], Path(tmp), 'tracking')
@@ -41,14 +44,18 @@ class Tests(unittest.TestCase):
             for name in ('전체', TARGET.isoformat()):
                 sheet = book[name]
                 self.assertEqual([cell.value for cell in sheet[1]], expected)
-                self.assertEqual(sheet['I2'].value, '677287')
-                self.assertEqual([sheet.cell(2,i).value for i in range(10,18)], [None]*8)
-                self.assertEqual(sheet.auto_filter.ref, 'A1:Q2')
+                self.assertEqual(sheet.max_column, 12)
+                self.assertEqual([sheet.cell(2,i).value for i in range(7,13)], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
+                self.assertEqual(sheet['F2'].hyperlink.target, row[5])
+                self.assertIsNone(sheet.auto_filter.ref)
+                self.assertEqual(sheet.freeze_panes, 'A2')
+                self.assertEqual(sheet.row_dimensions[2].height, 15.75)
+                self.assertFalse(sheet['D2'].alignment.wrap_text)
             book.close()
             with txt.open(encoding='utf-8-sig', newline='') as f:
                 lines = list(csv.reader(f, delimiter='\t'))
             self.assertEqual(lines[-2], expected)
-            self.assertEqual(lines[-1], row)
+            self.assertEqual(lines[-1], export_row(row))
     def test_due(self):
         self.assertEqual(parse_due('01.01',date(2026,12,31),date(2027,1,1)),date(2027,1,1))
         self.assertEqual(parse_due('내일',TODAY,TARGET),TARGET)
