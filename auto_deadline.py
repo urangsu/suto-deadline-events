@@ -5,6 +5,8 @@ import csv
 import re
 import sys
 import time
+import tempfile
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -13,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 from openpyxl import Workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from request_pacer import RequestPacer, DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL
 
@@ -298,6 +301,9 @@ def save(results, out, stamp):
         for row in rows:
             sheet.append(export_row(row))
             link = sheet.cell(sheet.max_row, 6)
+            note = getattr(row, 'note', '')
+            if note:
+                link.comment = Comment(note[:30000], 'SUTO')
             if row[5]:
                 link.hyperlink = row[5]
                 link.style = 'Hyperlink'
@@ -310,20 +316,37 @@ def save(results, out, stamp):
     confirmed_empty = bool(results) and all(
         status[1] == '명시적 빈 목록 확인' for _, status in results
     )
-    if allrows or confirmed_empty:
-        book.save(xlsx)
-        with txt.open('w', encoding='utf-8-sig', newline='') as f:
-            writer = csv.writer(f, delimiter='\t')
-            writer.writerow(HEADERS)
-            writer.writerows(export_row(row) for row in allrows)
-    else:
+    if not (allrows or confirmed_empty):
         xlsx = txt = None
-    with log.open('w', encoding='utf-8-sig', newline='') as f:
-        writer = csv.writer(f, delimiter='\t')
-        writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
-        writer.writerows(status for _, status in results)
-        if not results:
-            writer.writerow(['', '미시도', 0, '', '미확인', '', '수집 결과 없음: 정상 빈 목록으로 판단하지 않음'])
+    targets = [p for p in (xlsx, txt, log) if p is not None]
+    if any(p.exists() for p in targets):
+        raise FileExistsError('동일 이름의 기존 산출물 보존: ' + stem)
+    # Stage every file before publishing. Never overwrite a prior batch.
+    with tempfile.TemporaryDirectory(prefix='.suto-', dir=out) as staging:
+        stage = Path(staging)
+        if xlsx is not None:
+            book.save(stage/xlsx.name)
+            with (stage/txt.name).open('w', encoding='utf-8-sig', newline='') as f:
+                writer = csv.writer(f, delimiter='\t')
+                writer.writerow(HEADERS)
+                writer.writerows(export_row(row) for row in allrows)
+        with (stage/log.name).open('w', encoding='utf-8-sig', newline='') as f:
+            writer = csv.writer(f, delimiter='\t')
+            writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
+            writer.writerows(status for _, status in results)
+            if not results:
+                writer.writerow(['', '미시도', 0, '', '미확인', '', '수집 결과 없음: 정상 빈 목록으로 판단하지 않음'])
+        published = []
+        try:
+            for target in targets:
+                # Same filesystem, atomic no-clobber publish per file.
+                os.link(stage/target.name, target)
+                published.append(target)
+        except OSError:
+            for target in published:
+                target.unlink(missing_ok=True)
+            raise
+    book.close()
     return xlsx, txt, log
 
 
@@ -336,13 +359,19 @@ def main():
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
     ap.add_argument('--timeout', type=float, default=75)
     ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
+    ap.add_argument('--import', dest='saved', type=Path, action='append', default=[], help='저장 HTML 또는 MIA JSON (반복 지정)')
+    ap.add_argument('--captured-on', type=date.fromisoformat, help='HTML 상대 마감일 기준 캡처일 YYYY-MM-DD')
+    ap.add_argument('--allow-suto-live', action='store_true', help='사이트의 명시적 자동 수집 허용 확인 시에만 사용')
+    ap.add_argument('--resume', type=Path, help='이전 작업의 SQLite 체크포인트 경로')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
         ap.error('max-pages 1~200, interval 5~120, timeout 1~120')
     from range_runner import run_range, validate_range
     today = datetime.now(KST).date()
     start = args.start or today
-    end = args.end or start
+    end = args.end or (start if args.start else start + timedelta(days=2))
+    if not args.allow_suto_live and not args.saved and not args.resume:
+        ap.error('저장 자료 --import 를 지정하세요. 자동 수집은 허용이 확인된 경우에만 선택합니다.')
     try:
         validate_range(start, end)
     except ValueError as exc:
@@ -352,7 +381,8 @@ def main():
     if pace.interactive:
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
-                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True))
+                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
+                        saved_paths=args.saved, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume)
     return 0 if outcome.complete else 2
 
 
