@@ -73,7 +73,7 @@ class Outcome:
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
               max_pages=40, timeout=75, browser_factory=None, now=None, clock=None,
               saved_paths=(), captured_on=None, live_suto=True, resume_path=None,
-              include_overview=True):
+              include_overview=True, live_eventskr=False):
     from batch_journal import BatchJournal
     from multisource import read_saved, combine_imports
     days = dates_between(start, end)
@@ -84,7 +84,7 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
     clock = clock or (lambda: datetime.now(KST).date())
     out = Path(out)
     stamp = f'{start:%Y%m%d}-{end:%Y%m%d}_{now:%Y%m%d_%H%M%S_%f}'
-    if resume_path and live_suto:
+    if resume_path and (live_suto or live_eventskr):
         raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다. 저장 자료만 추가하세요.')
     journal_path = Path(resume_path) if resume_path else out/'.suto-checkpoints'/(stamp+'.sqlite3')
     results = []
@@ -144,6 +144,20 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
             notify(reason)
         for target in days[len(results):]:
             results.append(({}, [target.isoformat(), '미시도', 0, '', '미확인', '', reason]))
+        if live_eventskr and not stop() and clock()==now.date():
+            try:
+                from public_eventskr import collect_eventskr
+                extra=collect_eventskr(start,end,now.date(),pace,stop,notify,
+                    max_pages=max_pages,timeout=timeout,clock=clock,
+                    checkpoint=lambda r:journal.record_observations('live:eventskr',r))
+                records.extend(extra.records)
+                msg=f'이벤트코리아 | {extra.pages}쪽 · 상세 {extra.details}건 · {len(extra.records)}건 | {extra.note}'
+            except Exception as exc:
+                msg=f'이벤트코리아 실패: {type(exc).__name__}: {exc}'
+            messages.append(msg)
+            notify(msg)
+        elif live_eventskr:
+            messages.append('이벤트코리아 미시도: 중지 또는 날짜 변경')
         results = combine_imports(results, records, start, end, messages)
         # A partial/unknown import is not evidence of a complete run.
         if messages and not records:
