@@ -365,6 +365,7 @@ def main():
     ap.add_argument('--captured-on', type=date.fromisoformat, help='HTML 상대 마감일 기준 캡처일 YYYY-MM-DD')
     ap.add_argument('--allow-suto-live', action='store_true', help='사이트의 명시적 자동 수집 허용 확인 시에만 사용')
     ap.add_argument('--resume', type=Path, help='이전 작업의 SQLite 체크포인트 경로')
+    ap.add_argument('--allow-eventskr-live', action='store_true', help='이벤트코리아 자동 수집 허용 확인 시만 선택 (robots.txt 검사 필수)')
     ap.add_argument('--include-overview', action='store_true', help='정적 전체 탭도 저장 (Google Sheets 작업 원장에서는 비권장)')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
@@ -373,7 +374,7 @@ def main():
     today = datetime.now(KST).date()
     start = args.start or today
     end = args.end or (start if args.start else start + timedelta(days=2))
-    if not args.allow_suto_live and not args.saved and not args.resume:
+    if not args.allow_suto_live and not args.allow_eventskr_live and not args.saved and not args.resume:
         ap.error('저장 자료 --import 를 지정하세요. 자동 수집은 허용이 확인된 경우에만 선택합니다.')
     try:
         validate_range(start, end)
@@ -386,7 +387,7 @@ def main():
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
                         timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
                         saved_paths=args.saved, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
-                        include_overview=args.include_overview)
+                        include_overview=args.include_overview,live_eventskr=args.allow_eventskr_live)
     return 0 if outcome.complete else 2
 
 
