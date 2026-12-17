@@ -143,8 +143,7 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
             notify(reason)
         for target in days[len(results):]:
             results.append(({}, [target.isoformat(), '미시도', 0, '', '미확인', '', reason]))
-        if records or messages:
-            results = combine_imports(results, records, start, end, messages)
+        results = combine_imports(results, records, start, end, messages)
         # A partial/unknown import is not evidence of a complete run.
         if messages and not records:
             for _,status in results:
