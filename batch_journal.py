@@ -39,6 +39,9 @@ class BatchJournal:
                             (day.isoformat(),page,json.dumps(rows,ensure_ascii=False)))
 
     def record_import(self,path,records):
+        self.record_observations(str(Path(path).resolve()), records)
+
+    def record_observations(self,key,records):
         payload=[]
         for r in records:
             item=asdict(r)
@@ -46,7 +49,7 @@ class BatchJournal:
             payload.append(item)
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO imported VALUES (?,?)",
-                            (str(Path(path).resolve()),json.dumps(payload,ensure_ascii=False)))
+                            (key,json.dumps(payload,ensure_ascii=False)))
 
     def recover(self):
         # Recovery is a historical snapshot, not current coverage. Do not
