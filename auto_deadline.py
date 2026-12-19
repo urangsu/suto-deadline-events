@@ -22,7 +22,7 @@ from request_pacer import RequestPacer, DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTE
 BASE = 'https://www.suto.co.kr'
 KST = ZoneInfo('Asia/Seoul')
 ROOT = Path(__file__).resolve().parent
-HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '응모 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
+HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '이벤트 링크', '상세 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
 # Keep v3.4 collector row layout unchanged; only project it at export.
 EXPORT_COLUMNS = (0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16)
 
@@ -30,7 +30,12 @@ EXPORT_COLUMNS = (0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16)
 def export_row(row):
     if len(row) != 17:
         raise ValueError('v3.4 내부 행 형식(17열) 불일치')
-    return [row[i] for i in EXPORT_COLUMNS]
+    from multisource import kind_of, safe_url
+    values = [row[i] for i in EXPORT_COLUMNS]
+    url = safe_url(values[5])
+    detail = getattr(row, 'detail', '') or (url if kind_of(url)=='aggregate' else '')
+    values[5] = url if url and kind_of(url) not in ('', 'aggregate') else ''
+    return values[:6] + [detail] + values[6:]
 
 
 def clean(value):
@@ -301,15 +306,19 @@ def save(results, out, stamp, *, include_overview=True):
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
         for row in rows:
-            sheet.append(export_row(row))
+            values = export_row(row)
+            sheet.append(values)
             link = sheet.cell(sheet.max_row, 6)
             note = getattr(row, 'note', '')
             if note:
                 link.comment = Comment(note[:30000], 'SUTO')
-            if row[5]:
-                link.hyperlink = row[5]
-                link.style = 'Hyperlink'
-        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 14, 35, 14, 35, 35, 35])
+            for col, label in ((6, '참여'), (7, '↗')):
+                if values[col-1]:
+                    cell = sheet.cell(sheet.max_row, col)
+                    cell.hyperlink = values[col-1]
+                    cell.value = label
+                    cell.style = 'Hyperlink'
+        style_sheet(sheet, [12, 10, 8, 38, 20, 6, 4, 5, 14, 5, 14, 11, 11])
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
