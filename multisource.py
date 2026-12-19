@@ -18,6 +18,7 @@ from bs4 import BeautifulSoup
 KST = ZoneInfo("Asia/Seoul")
 BASE = {
     "suto": "https://www.suto.co.kr",
+    "freeticket": "https://freeticket.co.kr",
     "eventskr": "https://events.kr",
     "eventhouse": "https://www.eventhouse.kr",
     "tipping": "https://www.tippingkorea.co.kr",
@@ -241,16 +242,17 @@ class Record:
         return "\n".join(parts)
 
 class ExportRow(list):
-    def __init__(self,row,note=""):
+    def __init__(self,row,note="",detail=""):
         super().__init__(row)
         self.note=note
+        self.detail=detail
 
 def as_row(record):
     row = list(record.legacy) if record.legacy else [record.due.isoformat(),record.platform,record.kind,"",record.prize,"","","",""]+[""]*8
     row[:6]=[record.due.isoformat(),record.platform,record.kind,f"[{record.organizer}] {record.title}",record.prize,record.choose()[0]]
     row[9:13]=record.tracking[:4]
     row[15:17]=record.tracking[4:]
-    return ExportRow(row,record.note())
+    return ExportRow(row,record.note(),record.fallback)
 
 def from_suto(row):
     host,title=title_parts(row[3])
@@ -389,14 +391,44 @@ def import_capture(data):
         return "<div>"+"<br>".join(fragments)+"</div>"
     result=[]
     host=urlsplit(source_url).hostname or ""
-    if host=="events.kr" and "/event.php" in source_url:
+    if host.removeprefix("www.")=="freeticket.co.kr":
+        for s in selections:
+            nodes=s.get("domSample",{}).get("nodes",[])
+            for i,card in enumerate(nodes):
+                attrs=card.get("a",{})
+                if card.get("t")!="article" or not attrs.get("data-deal"): continue
+                part=[]
+                for n in nodes[i+1:]:
+                    if n.get("d",0)<=card.get("d",0): break
+                    part.append(n)
+                def field(cls):
+                    return next((n for n in part if cls in n.get("a",{}).get("class","").split()),{})
+                org=field("organizer").get("v","")
+                benefit=field("benefit")
+                gift=next((n for n in part if benefit and n.get("p")==benefit.get("i") and n.get("t")=="a"),{})
+                step=field("row-steps").get("v","")
+                url=safe_url(gift.get("a",{}).get("href",""))
+                if not org or not step or not gift.get("v") or not url.startswith("https://freeticket.co.kr/deal/"): continue
+                try:
+                    end=datetime.fromisoformat(attrs["data-ends"].replace("Z","+00:00"))
+                    if end.tzinfo is None: continue
+                    due=(end.astimezone(KST)-timedelta(microseconds=1)).date()
+                except (KeyError,ValueError): continue
+                dates=[re.search(r"(\\d+)월\\s*(\\d+)일\\s*마감",n.get("v","")) for n in part]
+                dates=[x for x in dates if x]
+                if len(dates)!=1 or (int(dates[0][1]),int(dates[0][2]))!=(due.month,due.day): continue
+                kind=next((k for k in ("설문","회원가입","방문","댓글") if k in step),"기타")
+                platform="전시장" if "전시장" in step else "홈페이지" if "홈페이지" in step else UNKNOWN
+                r=make("freeticket",due,org,step,kind,gift["v"],url,platform=platform)
+                if r: result.append(r)
+    elif host=="events.kr" and "/event.php" in source_url:
         title=next((value(s) for s in selections if s["element"]["tag"]=="h1"),"")
         org=next((re.sub(r"^주최\s*","",value(s)) for s in selections if "event-fact" in s["element"]["attrs"].get("class","") and value(s).startswith("주최")),"")
         period=next((value(s) for s in selections if any("bi-calendar-event" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
         body=scoped_body(pick("desc-section"))
         platform=next((value(s) for s in selections if value(s) in ("인스타그램","유튜브","네이버 블로그","홈페이지","페이스북")),"")
         category=next((value(s) for s in selections if any("bi-tag" in n.get("a",{}).get("class","") for n in s.get("domSample",{}).get("nodes",[]))),"")
-        r=make("eventskr",deadline(period,captured),org,title,kind=category,platform=platform,body=body,refs=(source_url,))
+        r=make("eventskr",deadline(period,captured),org,title,kind=category,platform=platform,body=body,fallback=detail_link(source_url,BASE["eventskr"]),refs=(source_url,))
         if r: result.append(r)
     elif host=="events.kr":
         # Reconstruct only selected event rows; MIA may redact detail query.
