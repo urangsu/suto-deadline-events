@@ -1,6 +1,6 @@
 """Plan a same-period Google Sheets refresh from two downloaded XLSX files.
 
-Read-only: no Google API, no workbook modifications, no G:L updates. Review
+Read-only: no Google API, no workbook modifications, no H:M updates. Review
 expected values before applying the plan to the live date tabs.
 """
 import argparse
@@ -26,10 +26,12 @@ def key(values):
     return day.isoformat(),norm(host),title_key(title)
 
 def cells(sheet):
-    if [c.value for c in sheet[1]][:12]!=HEADERS:
-        raise ValueError(f"{sheet.title}: 12열 헤더 불일치")
-    for n,row in enumerate(sheet.iter_rows(min_row=2,max_col=12),2):
+    if [c.value for c in sheet[1]][:13]!=HEADERS:
+        raise ValueError(f"{sheet.title}: 13열 헤더 불일치")
+    for n,row in enumerate(sheet.iter_rows(min_row=2,max_col=13),2):
         values=[text(c.value) for c in row]
+        for i in (5,6):
+            if row[i].hyperlink: values[i]=row[i].hyperlink.target
         if not any(values): continue
         if values[0]!=sheet.title:
             raise ValueError(f"{sheet.title}!{n}: 마감일/날짜 탭 불일치")
@@ -45,8 +47,8 @@ def build_plan(existing_path,batch_path):
     try:
         old=date_tabs(existing);new=date_tabs(batch)
         plan={"updates":[],"append":[],"review":[],"rules":[
-            "Apply only to named date tab after rechecking expected A:F and row identity.",
-            "Never write, clear, sort or overwrite G:L.",
+            "Apply only to named date tab after rechecking expected A:G and row identity.",
+            "Never write, clear, sort or overwrite H:M.",
             "Do not delete missing records. Existing direct links are preserved.",
         ]}
         for day,sheet in new.items():
@@ -62,7 +64,7 @@ def build_plan(existing_path,batch_path):
                     continue
                 _,incoming,note=observed[0]
                 if not old_index.get(identity):
-                    plan["append"].append({"tab":day,"values":incoming[:6]+[""]*6,"F_note":note})
+                    plan["append"].append({"tab":day,"values":incoming[:7]+[""]*6,"F_note":note})
                     continue
                 row,original,_=old_index[identity][0]
                 patch={}
@@ -76,8 +78,9 @@ def build_plan(existing_path,batch_path):
                         not original[5] or (old_url and kind_of(old_url)=="aggregate" and
                         kind_of(new_url) not in ("","aggregate") and grade)):
                     patch["F"]=new_url
+                if not original[6] and safe_url(incoming[6]): patch["G"]=incoming[6]
                 if patch:
-                    item={"tab":day,"row":row,"expected_A_F":original[:6],"values":patch}
+                    item={"tab":day,"row":row,"expected_A_G":original[:7],"values":patch}
                     if "F" in patch: item["F_note"]=note
                     plan["updates"].append(item)
         return plan
