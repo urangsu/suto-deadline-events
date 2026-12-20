@@ -12,3 +12,4 @@ __pycache__/
 
 # Local Python virtual environment
 .venv/
+결과/
