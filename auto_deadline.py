@@ -277,9 +277,12 @@ def save(results, out, stamp):
         report.append(status)
     style_sheet(report, [16, 26, 15, 28, 18, 25, 95])
     allrows = {}
-    for rows, _ in results:
+    by_date = {}
+    for rows, status in results:
         allrows.update(rows)
-    groups = [('전체', allrows)] + [(status[0], rows) for rows, status in results]
+        day_key = status[0].split(' ')[0]
+        by_date.setdefault(day_key, {}).update(rows)
+    groups = [('전체', allrows)] + list(by_date.items())
     for name, rows in groups:
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
@@ -315,11 +318,15 @@ def main():
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
     ap.add_argument('--timeout', type=float, default=75)
-    ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
+    ap.add_argument('--sites', default='suto,moadeuk', help='수집 사이트 목록(쉼표 구분: suto,moadeuk)')
+    ap.add_argument('--out', type=Path, default=ROOT/'결과')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
         ap.error('max-pages 1~200, interval 5~120, timeout 1~120')
-    from range_runner import run_range, validate_range
+    from range_runner import ALL_SITES, SITE_LABELS, run_range, validate_range
+    sites = tuple(dict.fromkeys(s.strip().lower() for s in args.sites.split(',') if s.strip()))
+    if not sites or any(s not in ALL_SITES for s in sites):
+        ap.error(f"sites는 {', '.join(ALL_SITES)} 중에서 선택하세요")
     today = datetime.now(KST).date()
     start = args.start or today
     end = args.end or start
@@ -328,11 +335,12 @@ def main():
     except ValueError as exc:
         ap.error(str(exc))
     pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
-    print(f"마감일 {start} ~ {end} | 요청 간격 {pace.interval:g}초", flush=True)
+    site_names = ', '.join(SITE_LABELS[s] for s in sites)
+    print(f"마감일 {start} ~ {end} | 사이트: {site_names} | 요청 간격 {pace.interval:g}초", flush=True)
     if pace.interactive:
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
-                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True))
+                        timeout=args.timeout, sites=sites, notify=lambda msg: print(msg, flush=True))
     return 0 if outcome.complete else 2
 
 

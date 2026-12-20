@@ -22,5 +22,5 @@ else
   "$PYTHON" auto_deadline.py "$@"
 fi
 code=$?
-[[ -d 마감결과 ]] && open 마감결과
+[[ -d 결과 ]] && open 결과
 exit $code
