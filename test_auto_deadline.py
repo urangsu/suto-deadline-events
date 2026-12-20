@@ -30,13 +30,14 @@ class Tests(unittest.TestCase):
     def test_export_tracking_columns(self):
         p = parse_page(fixture(), source_url(TARGET,1), TARGET,TODAY,1)
         row = p.rows['677287']
-        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '응모 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
+        expected = ['마감일', '응모처', '형태', '이벤트명', '경품', '이벤트 링크', '상세 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
         self.assertEqual(HEADERS, expected)
         self.assertEqual(len(row), 17)
         self.assertEqual(row[7:], ['50', '677287'] + ['']*8)
-        self.assertEqual(export_row(row), row[:6] + ['']*6)
+        row[3] = '[공공기관] [한국전력공사] 만족도 조사'
+        self.assertEqual(export_row(row), row[:3] + ['[한국전력] 만족도 조사', row[4], '', row[5]] + ['']*6)
         row[9:] = ['O', '다츠 답변', 'X', '뮤즈 답변', 'O', '버드 답변', '기록1', '기록2']
-        self.assertEqual(export_row(row)[6:], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
+        self.assertEqual(export_row(row)[7:], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
         status = [TARGET.isoformat(), '확인 범위 완료', 1, '1', 1, '', '']
         with TemporaryDirectory() as tmp:
             xlsx, txt, log = save([(p.rows,status)], Path(tmp), 'tracking')
@@ -44,9 +45,10 @@ class Tests(unittest.TestCase):
             for name in ('전체', TARGET.isoformat()):
                 sheet = book[name]
                 self.assertEqual([cell.value for cell in sheet[1]], expected)
-                self.assertEqual(sheet.max_column, 12)
-                self.assertEqual([sheet.cell(2,i).value for i in range(7,13)], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
-                self.assertEqual(sheet['F2'].hyperlink.target, row[5])
+                self.assertEqual(sheet.max_column, 13)
+                self.assertEqual([sheet.cell(2,i).value for i in range(8,14)], ['O', '다츠 답변', 'X', '뮤즈 답변', '기록1', '기록2'])
+                self.assertIsNone(sheet['F2'].hyperlink)
+                self.assertEqual(sheet['G2'].hyperlink.target, row[5])
                 self.assertIsNone(sheet.auto_filter.ref)
                 self.assertEqual(sheet.freeze_panes, 'A2')
                 self.assertEqual(sheet.row_dimensions[2].height, 15.75)
@@ -75,7 +77,7 @@ class Tests(unittest.TestCase):
             xlsx,txt,log=save([(rows,status)],Path(tmp),'test')
             book=load_workbook(xlsx)
             self.assertEqual(book['전체'].max_row,3)
-            self.assertEqual(book['전체']['F2'].hyperlink.target,'https://www.suto.co.kr/cpevent/101')
+            self.assertEqual(book['전체']['G2'].hyperlink.target,'https://www.suto.co.kr/cpevent/101')
             self.assertTrue(txt.exists())
     def test_repeated_page(self):
         def fetch(url, timeout):
@@ -129,7 +131,7 @@ class Tests(unittest.TestCase):
             book.close()
             with txt.open(encoding='utf-8-sig', newline='') as f:
                 records = list(csv.reader(f, delimiter='\t'))
-            self.assertEqual([len(r) for r in records], [12,12,12])
+            self.assertEqual([len(r) for r in records], [13,13,13])
             self.assertTrue(log.exists())
 
     def test_no_results_is_not_confirmed_empty(self):

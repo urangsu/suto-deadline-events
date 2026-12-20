@@ -33,6 +33,49 @@ TIPPING="""<section id="quickBannerViewCon">
 ✅ 경품: 컴포즈커피 5,000원권</div></section>"""
 
 class MultiTests(unittest.TestCase):
+    def test_link_order_is_independent_of_merge_order(self):
+        from auto_deadline import export_row
+        sites = [
+            ("suto","https://www.suto.co.kr/cpevent/1"),
+            ("tipping","https://www.tippingkorea.co.kr/detail?id=2"),
+            ("eventhouse","https://www.eventhouse.kr/detail?id=3"),
+            ("eventskr","https://events.kr/event.php?id=4"),
+            ("freeticket","https://freeticket.co.kr/deal/example/"),
+        ]
+        for offset in range(len(sites)):
+            for order in (sites[:offset+1], list(reversed(sites[:offset+1]))):
+                records = [Record(src,DAY,"한국전력","만족도 조사",fallback=url) for src,url in order]
+                merged, = merge_records(records)
+                expected = sites[offset][1]
+                self.assertEqual(export_row(as_row(merged))[5:7], ["",expected])
+                merged.candidates = (Candidate(FORM,"form","entry","설문"),)
+                self.assertEqual(export_row(as_row(merged))[5:7], [FORM,expected])
+
+    def test_freeticket_capture_uses_host_and_real_calendar_date(self):
+        nodes = [
+            {"i":0,"d":0,"t":"article","a":{"data-deal":"car","data-ends":"2026-12-21T00:00:00+09:00"}},
+            {"i":1,"d":1,"t":"p","a":{"class":"organizer"},"v":"현대자동차"},
+            {"i":2,"d":1,"t":"h3","a":{"class":"benefit"}},
+            {"i":3,"p":2,"d":2,"t":"a","a":{"href":"https://freeticket.co.kr/deal/car/"},"v":"시승권"},
+            {"i":4,"d":1,"t":"p","a":{"class":"row-steps"},"v":"전시장 방문"},
+            {"i":5,"d":1,"t":"span","v":"12월 20일 마감"},
+        ]
+        capture = {"page":{"url":"https://freeticket.co.kr/"},
+                   "selections":[{"domSample":{"nodes":nodes}}]}
+        record, = import_capture(capture)
+        self.assertEqual(record.due,date(2026,12,20))
+        self.assertEqual(as_row(record)[3],"[현대차] 전시장 방문")
+        nodes[-1]["v"] = "A 12월 19일 마감 · B 12월 20일 마감"
+        self.assertEqual(import_capture(capture),[])
+
+    def test_prefix_is_organizer_not_category_or_source(self):
+        self.assertEqual(title_parts("[프리티켓] [공공기관] [한국전력공사] 설문"),
+                         ("한국전력", "설문"))
+        self.assertEqual(title_parts("[공공기관] 설문", "현대자동차"),
+                         ("현대차", "설문"))
+        self.assertEqual(title_parts("[공공기관] 설문"),
+                         ("주최사 미확인", "설문"))
+        self.assertEqual(title_parts("[GS] 댓글 이벤트"), ("GS", "댓글 이벤트"))
     def test_real_selector_detail(self):
         r,=import_html(EVENTSKR,"https://events.kr/event.php?id=1")
         self.assertEqual(r.due,DAY)
@@ -108,12 +151,12 @@ class MultiTests(unittest.TestCase):
             self.assertEqual(len(o.results[0][0]),1)
             book=load_workbook(o.paths[0])
             sheet=book[DAY.isoformat()]
-            self.assertEqual(sheet.max_column,12)
+            self.assertEqual(sheet.max_column,13)
             self.assertEqual(sheet["F2"].hyperlink.target,INSTAGRAM)
             self.assertIn("미검증",sheet["F2"].comment.text)
             book.close()
             with o.paths[1].open(encoding="utf-8-sig",newline="") as f:
-                self.assertEqual([len(r) for r in csv.reader(f,delimiter="\t")],[12,12])
+                self.assertEqual([len(r) for r in csv.reader(f,delimiter="\t")],[13,13])
             journal,=list((out/".suto-checkpoints").glob("*.sqlite3"))
             recovered=run_range(DAY,DAY,out,FastPace(),live_suto=False,resume_path=journal,
                         browser_factory=lambda:self.fail("network opened"),

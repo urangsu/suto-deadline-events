@@ -28,7 +28,7 @@ class SheetPlanTests(unittest.TestCase):
             before=a.read_bytes();plan=build_plan(a,b)
             self.assertEqual(plan["updates"][0]["values"],{"E":"커피","F":NEW})
             self.assertEqual(len(plan["append"]),1)
-            self.assertEqual(plan["append"][0]["values"][6:],[""]*6)
+            self.assertEqual(plan["append"][0]["values"][7:],[""]*6)
             self.assertEqual(a.read_bytes(),before)
 
 if __name__=="__main__":unittest.main()

@@ -19,6 +19,22 @@ class FastPace:
     def wait(self): pass
 
 class RangeTests(unittest.TestCase):
+    def test_page_delay_drawn_from_range_once_per_request(self):
+        stop = Event()
+        notices = []
+        def notify(message):
+            notices.append(message)
+            stop.set()
+        pacer = GuiPacer(15,stop,notify,interval_range=(15,25))
+        with patch("range_runner.random.uniform",return_value=18.5) as draw:
+            pacer.wait()
+            draw.assert_not_called()
+            pacer.wait()
+            draw.assert_called_once_with(15,25)
+        self.assertIn("18.5초",notices[0])
+        with self.assertRaises(ValueError):
+            GuiPacer(interval_range=(25,15))
+
     def test_single(self): self.assertEqual(dates_between(TARGET,TARGET),[TARGET])
     def test_inclusive(self): self.assertEqual(dates_between(date(2026,12,31),date(2027,1,2)),[date(2026,12,31),date(2027,1,1),date(2027,1,2)])
     def test_bad_range(self):

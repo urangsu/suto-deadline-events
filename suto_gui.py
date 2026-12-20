@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from auto_deadline import KST
 from range_runner import GuiPacer, run_range, validate_range
-from request_pacer import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL, STEP
+from request_pacer import validate_interval_range
 
 DEFAULT_OUT = Path.home() / 'Documents' / 'SUTO 마감결과'
 
@@ -79,10 +79,15 @@ class App:
         self.saved_label = tk.StringVar(value='저장 자료 없음')
         self.recovery_label = tk.StringVar(value='새 배치')
         self.captured_on = tk.StringVar(value=today)
-        self.live_suto = tk.BooleanVar(value=False)
-        self.live_eventskr = tk.BooleanVar(value=False)
+        self.live_suto = tk.BooleanVar(value=True)
+        self.live_eventskr = tk.BooleanVar(value=True)
+        self.live_freeticket = tk.BooleanVar(value=True)
+        self.live_moadeuk = tk.BooleanVar(value=True)
         self.overview = tk.BooleanVar(value=False)
-        self.interval = tk.IntVar(value=DEFAULT_INTERVAL)
+        self.interval_low = tk.StringVar(value='15')
+        self.interval_high = tk.StringVar(value='25')
+        self.freeticket_path = None
+        self.freeticket_label = tk.StringVar(value='선택 안 함')
         self.out = tk.StringVar(value=str(DEFAULT_OUT))
         self.status = tk.StringVar(value='수집 대기')
         self.count = tk.StringVar(value='0건')
@@ -120,11 +125,10 @@ class App:
         ttk.Label(settings, textvariable=self.range_text).grid(row=3, column=1, columnspan=2, sticky='w')
         ttk.Label(settings, text='페이지 간격').grid(row=4, column=0, sticky='w', pady=(8,4))
         speed = ttk.Frame(settings); speed.grid(row=4, column=1, columnspan=2, sticky='w', pady=(8,4))
-        ttk.Button(speed,text='−',width=4,command=lambda:self.adjust(-STEP)).pack(side='left')
-        ttk.Label(speed,textvariable=self.interval,font=('Helvetica Neue',16,'bold'),width=4,anchor='center').pack(side='left')
-        ttk.Label(speed,text='초').pack(side='left',padx=(0,8))
-        ttk.Button(speed,text='+',width=4,command=lambda:self.adjust(STEP)).pack(side='left')
-        ttk.Label(speed,text='  실행 중 변경 가능').pack(side='left')
+        for value, suffix in ((self.interval_low,'~'), (self.interval_high,'초')):
+            entry=ttk.Entry(speed,textvariable=value,width=6)
+            entry.pack(side='left');self.locked.append(entry)
+            ttk.Label(speed,text=suffix).pack(side='left',padx=6)
         ttk.Label(settings, text='저장 위치').grid(row=5, column=0, sticky='w', pady=5)
         out_entry = ttk.Entry(settings,textvariable=self.out,state='readonly');out_entry.grid(row=5,column=1,sticky='ew')
         browse = ttk.Button(settings,text='변경',command=self.choose_folder);browse.grid(row=5,column=2,padx=(8,0));self.locked.append(browse)
@@ -137,12 +141,27 @@ class App:
         ttk.Label(settings,text='복구 파일').grid(row=8,column=0,sticky='w',pady=4)
         ttk.Label(settings,textvariable=self.recovery_label).grid(row=8,column=1,sticky='w')
         recover=ttk.Button(settings,text='SQLite 선택/해제',command=self.choose_recovery);recover.grid(row=8,column=2,sticky='ew');self.locked.append(recover)
-        live=ttk.Checkbutton(settings,text='슈퍼투데이 자동 수집 (사이트의 명시적 허용 확인 시만)',variable=self.live_suto)
-        live.grid(row=9,column=0,columnspan=3,sticky='w',pady=(6,0));self.locked.append(live)
-        extra=ttk.Checkbutton(settings,text='이벤트코리아 자동 수집 (허용 확인 + robots.txt 검사)',variable=self.live_eventskr)
-        extra.grid(row=10,column=0,columnspan=3,sticky='w');self.locked.append(extra)
+        sites_bar=ttk.Frame(settings)
+        sites_bar.grid(row=9,column=0,columnspan=3,sticky='ew',pady=(6,0))
+        ttk.Label(sites_bar,text='수집 사이트 (실행 시 전체 선택 · 순서대로 수집)').pack(side='left')
+        btn_none=ttk.Button(sites_bar,text='전체 해제',width=8,command=lambda:self.set_all_sites(False))
+        btn_none.pack(side='right',padx=(4,0));self.locked.append(btn_none)
+        btn_all=ttk.Button(sites_bar,text='전체 선택',width=8,command=lambda:self.set_all_sites(True))
+        btn_all.pack(side='right');self.locked.append(btn_all)
+        ft=ttk.Checkbutton(settings,text='1. 프리티켓 공개 목록 수집 (허용 범위 확인 시)',variable=self.live_freeticket)
+        ft.grid(row=10,column=0,columnspan=3,sticky='w');self.locked.append(ft)
+        md=ttk.Checkbutton(settings,text='2. 모아득 공개 목록 수집 (프리티켓 다음 · robots.txt 검사)',variable=self.live_moadeuk)
+        md.grid(row=11,column=0,columnspan=3,sticky='w');self.locked.append(md)
+        live=ttk.Checkbutton(settings,text='3. 슈퍼투데이 자동 수집 (사이트의 명시적 허용 확인 시만)',variable=self.live_suto)
+        live.grid(row=12,column=0,columnspan=3,sticky='w');self.locked.append(live)
+        extra=ttk.Checkbutton(settings,text='4. 이벤트코리아 자동 수집 (허용 확인 + robots.txt 검사)',variable=self.live_eventskr)
+        extra.grid(row=13,column=0,columnspan=3,sticky='w');self.locked.append(extra)
         overview=ttk.Checkbutton(settings,text='정적 전체 탭 추가 (Sheets는 날짜별 탭만 권장)',variable=self.overview)
-        overview.grid(row=11,column=0,columnspan=3,sticky='w');self.locked.append(overview)
+        overview.grid(row=14,column=0,columnspan=3,sticky='w');self.locked.append(overview)
+        ttk.Label(settings,text='프리티켓 우선').grid(row=15,column=0,sticky='w',pady=4)
+        ttk.Label(settings,textvariable=self.freeticket_label,width=24).grid(row=15,column=1,sticky='w')
+        pick=ttk.Button(settings,text='JSON 선택/해제',command=self.choose_freeticket)
+        pick.grid(row=15,column=2,sticky='ew');self.locked.append(pick)
         actions = ttk.Frame(f);actions.grid(row=3,column=0,sticky='ew',pady=(14,10))
         self.start_button = ttk.Button(actions,text='수집 시작',command=self.launch);self.start_button.pack(side='left',ipadx=12,ipady=6)
         self.stop_button = ttk.Button(actions,text='수집 중지',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=8,ipadx=12,ipady=6)
@@ -159,6 +178,10 @@ class App:
         scrollbar=ttk.Scrollbar(logframe,orient='vertical',command=self.log.yview);scrollbar.grid(row=0,column=1,sticky='ns');self.log.configure(yscrollcommand=scrollbar.set)
         self.append('준비 완료 · 날짜를 선택하고 수집 시작을 누르세요.')
 
+    def set_all_sites(self, selected):
+        for var in (self.live_freeticket, self.live_moadeuk, self.live_suto, self.live_eventskr):
+            var.set(selected)
+
     def preset(self,a,b):
         today=datetime.now(KST).date(); self.start.set((today+timedelta(days=a)).isoformat()); self.end.set((today+timedelta(days=b)).isoformat())
 
@@ -169,9 +192,15 @@ class App:
         except ValueError:
             self.range_text.set('유효한 시작일과 종료일을 입력하세요 (YYYY-MM-DD).')
 
-    def adjust(self,n):
-        value=max(MIN_INTERVAL,min(MAX_INTERVAL,self.interval.get()+n));self.interval.set(value)
-        if self.pacer: self.pacer.set_interval(value)
+    def choose_freeticket(self):
+        if self.freeticket_path:
+            self.freeticket_path=None
+            self.freeticket_label.set('선택 안 함')
+            return
+        chosen=filedialog.askopenfilename(parent=self.root,title='프리티켓 MIA 캡처',filetypes=[('JSON','*.json')])
+        if chosen:
+            self.freeticket_path=Path(chosen)
+            self.freeticket_label.set('JSON 선택됨')
 
     def choose_saved(self):
         self.saved_paths=tuple(Path(p) for p in filedialog.askopenfilenames(parent=self.root,
@@ -195,6 +224,8 @@ class App:
                 messagebox.showerror('복구 파일 확인',str(exc),parent=self.root);return
             self.resume_path=Path(chosen);self.recovery_label.set('이전 배치 선택됨')
             self.start.set(row[0]);self.end.set(row[1]);self.live_suto.set(False);self.live_eventskr.set(False)
+            self.live_freeticket.set(False)
+            self.live_moadeuk.set(False)
 
     def choose_folder(self):
         chosen=filedialog.askdirectory(initialdir=str(Path.home()),parent=self.root)
@@ -220,16 +251,20 @@ class App:
             out=Path(self.out.get());out.mkdir(parents=True,exist_ok=True)
             captured=date.fromisoformat(self.captured_on.get())
             saved=self.saved_paths;resume=self.resume_path;live=self.live_suto.get();overview=self.overview.get();extra=self.live_eventskr.get()
-            if not (saved or resume or live or extra): raise ValueError('저장 HTML/JSON 또는 복구 파일을 선택하세요.')
-            if resume and (live or extra): raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
+            freeticket=self.freeticket_path
+            live_ft=self.live_freeticket.get()
+            live_md=self.live_moadeuk.get()
+            bounds=validate_interval_range(float(self.interval_low.get()),float(self.interval_high.get()))
+            if not (saved or freeticket or resume or live or extra or live_ft or live_md): raise ValueError('수집할 사이트, JSON, 저장 자료 또는 복구 파일을 선택하세요.')
+            if resume and (live or extra or live_ft or live_md): raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
         except (ValueError,OSError) as exc:
             messagebox.showerror('설정 확인',str(exc),parent=self.root);return
-        self.stop_event=threading.Event(); self.pacer=GuiPacer(self.interval.get(),self.stop_event,lambda m:self.events.put(('status',m)))
+        self.stop_event=threading.Event(); self.pacer=GuiPacer(bounds[0],self.stop_event,lambda m:self.events.put(('status',m)),interval_range=bounds)
         stop_event,pacer=self.stop_event,self.pacer
-        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중' if live else ('이벤트코리아 준비' if extra else '저장 자료 읽는 중'));self.append(f'수집 시작 · {start} ~ {end}')
+        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('프리티켓 준비' if live_ft else ('모아득 준비' if live_md else ('Chrome 실행 중' if live else ('이벤트코리아 준비' if extra else '저장 자료 읽는 중'))));self.append(f'수집 시작 · {start} ~ {end}')
         def worker():
             try:
-                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview,live_eventskr=extra)
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,freeticket_path=freeticket,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview,live_eventskr=extra,live_freeticket=live_ft,live_moadeuk=live_md)
                 self.events.put(('done',outcome))
             except Exception as exc:
                 self.events.put(('error',f'{type(exc).__name__}: {exc}'))

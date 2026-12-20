@@ -19,15 +19,26 @@ KST = ZoneInfo("Asia/Seoul")
 BASE = {
     "suto": "https://www.suto.co.kr",
     "freeticket": "https://freeticket.co.kr",
+    "moadeuk": "https://moadeuk.com",
     "eventskr": "https://events.kr",
     "eventhouse": "https://www.eventhouse.kr",
     "tipping": "https://www.tippingkorea.co.kr",
 }
 HOSTS = {urlsplit(v).hostname.removeprefix("www.") for v in BASE.values()}
-ALIASES = {"k-water": "한국수자원공사", "한국수자원공사": "한국수자원공사"}
+DETAIL_ORDER = ("freeticket", "moadeuk", "eventskr", "eventhouse", "tipping", "suto")
+ALIASES = {"k-water": "한국수자원공사", "현대자동차": "현대차", "한국전력공사": "한국전력"}
+NON_ORGANIZERS = {
+    "공공기관", "공기업", "정부기관", "지자체", "기타", "이벤트", "퀴즈", "설문",
+    "미상", "미확인", "주최사 미확인", "프리티켓", "모아득", "슈퍼투데이", "이벤트코리아",
+    "이벤트하우스", "티핑코리아", *BASE, *HOSTS,
+}
 UNKNOWN = "주최사 미확인"
 URL_RE = re.compile(r'(?:https?://|(?<![\w/])www\.)[^\s<>"\x27]+', re.I)
 DATE_RE = re.compile(r'(?:(?P<y>20\d{2})\s*(?:년|[./-])\s*)?(?P<m>\d{1,2})\s*(?:월|[./-])\s*(?P<d>\d{1,2})(?:\s*일)?')
+FREETICKET_DUE_RE = re.compile(
+    r"(\d+)월\s*(\d+)일(?:\s*\([일월화수목금토](?:요일)?\))?"
+    r"(?:\s*(?:오전|오후|낮|밤)?\s*\d{1,2}(?:\s*시(?:\s*\d{1,2}분)?|:\d{2}))?\s*(?:마감|까지)"
+)
 TRACKING = {"fbclid", "igsh", "igshid", "gclid"}
 
 def clean(value):
@@ -39,24 +50,32 @@ def norm(value):
 def organizer_name(value):
     value = unicodedata.normalize("NFKC",clean(value)).strip("[] ")
     value = re.sub(r"^(?:주최자?|주관기관)\s*[:：]\s*", "", value).strip()
-    return ALIASES.get(value.casefold(), value) or UNKNOWN
+    if not value or norm(value) in {norm(tag) for tag in NON_ORGANIZERS}:
+        return UNKNOWN
+    return ALIASES.get(value.casefold(), value)
 
 def title_parts(value, organizer=""):
     value = clean(value)
-    match = re.match(r"^\[([^\]]+)\]\s*(.*)$", value)
-    if match and not organizer:
-        organizer = match[1]
     organizer = organizer_name(organizer)
-    # Only strip a repeated prefix when it actually denotes the same host.
-    while True:
+    while value:
         match = re.match(r"^\[([^\]]+)\]\s*(.*)$", value)
-        if match and norm(organizer_name(match[1])) == norm(organizer):
-            value = match[2]
-        else:
+        if not match:
             break
+        prefix = organizer_name(match[1])
+        if prefix == UNKNOWN:
+            value = match[2]
+            continue
+        if organizer == UNKNOWN:
+            organizer = prefix
+        if norm(prefix) != norm(organizer):
+            break
+        value = match[2]
     if organizer != UNKNOWN and value.startswith(organizer+" "):
         value = value[len(organizer):].strip()
     return organizer, value
+
+def display_title(organizer, title):
+    return f"[{organizer}] {title}" if organizer != UNKNOWN else title
 
 def title_key(value):
     # Keep numbers, edition, platform, and actual participation type.
@@ -123,6 +142,13 @@ def kind_of(url):
     if re.search(r"\.(?:png|jpe?g|gif|webp|svg|css|js|pdf|zip)$",path,re.I) or re.search(r"/(?:login|privacy|terms|share)(?:[./]|$)",path,re.I):
         return ""
     return "other" if path.strip("/") or u.query else ""
+
+def detail_rank(url):
+    host = (urlsplit(safe_url(url)).hostname or "").removeprefix("www.")
+    for rank, source in enumerate(DETAIL_ORDER):
+        if host == urlsplit(BASE[source]).hostname.removeprefix("www."):
+            return rank
+    return len(DETAIL_ORDER)
 
 @dataclass(frozen=True)
 class Candidate:
@@ -249,7 +275,7 @@ class ExportRow(list):
 
 def as_row(record):
     row = list(record.legacy) if record.legacy else [record.due.isoformat(),record.platform,record.kind,"",record.prize,"","","",""]+[""]*8
-    row[:6]=[record.due.isoformat(),record.platform,record.kind,f"[{record.organizer}] {record.title}",record.prize,record.choose()[0]]
+    row[:6]=[record.due.isoformat(),record.platform,record.kind,display_title(record.organizer, record.title),record.prize,record.choose()[0]]
     row[9:13]=record.tracking[:4]
     row[15:17]=record.tracking[4:]
     return ExportRow(row,record.note(),record.fallback)
@@ -296,7 +322,11 @@ def merge_records(records):
         if a.prize in ("","미확인") and r.prize not in ("","미확인"): a.prize=r.prize
         if a.platform in ("","미확인"): a.platform=r.platform
         if a.kind in ("","미확인"): a.kind=r.kind
-        if not a.fallback: a.fallback=r.fallback
+        previous = a.fallback
+        if r.fallback and (not previous or detail_rank(r.fallback) < detail_rank(previous)):
+            a.fallback = r.fallback
+            if previous:
+                a.refs.append(previous)
         a.candidates=tuple({canonical(c.url):c for c in a.candidates+r.candidates}.values())
         a.body=clean(a.body+" "+r.body)
         a.deadline_time=a.deadline_time or r.deadline_time
@@ -414,9 +444,9 @@ def import_capture(data):
                     if end.tzinfo is None: continue
                     due=(end.astimezone(KST)-timedelta(microseconds=1)).date()
                 except (KeyError,ValueError): continue
-                dates=[re.search(r"(\\d+)월\\s*(\\d+)일\\s*마감",n.get("v","")) for n in part]
-                dates=[x for x in dates if x]
-                if len(dates)!=1 or (int(dates[0][1]),int(dates[0][2]))!=(due.month,due.day): continue
+                dates=[(int(m),int(d)) for n in part
+                       for m,d in FREETICKET_DUE_RE.findall(n.get("v",""))]
+                if dates!=[(due.month,due.day)]: continue
                 kind=next((k for k in ("설문","회원가입","방문","댓글") if k in step),"기타")
                 platform="전시장" if "전시장" in step else "홈페이지" if "홈페이지" in step else UNKNOWN
                 r=make("freeticket",due,org,step,kind,gift["v"],url,platform=platform)

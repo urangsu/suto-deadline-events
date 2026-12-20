@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 from openpyxl import load_workbook
 from auto_deadline import HEADERS
-from multisource import title_parts,norm,title_key,UNKNOWN,kind_of,safe_url
+from multisource import title_parts,norm,title_key,UNKNOWN,kind_of,safe_url,detail_rank
 
 def text(value):
     if isinstance(value,datetime): return value.date().isoformat()
@@ -74,11 +74,14 @@ def build_plan(existing_path,batch_path):
                         patch[col]=incoming[i]
                 old_url=safe_url(original[5]);new_url=safe_url(incoming[5])
                 grade=note.startswith(("A:","B:"))
-                if new_url and new_url!=old_url and (
-                        not original[5] or (old_url and kind_of(old_url)=="aggregate" and
-                        kind_of(new_url) not in ("","aggregate") and grade)):
+                if new_url and kind_of(new_url) not in ("","aggregate") and new_url!=old_url and (
+                        not original[5] or (old_url and kind_of(old_url)=="aggregate" and grade)):
                     patch["F"]=new_url
-                if not original[6] and safe_url(incoming[6]): patch["G"]=incoming[6]
+                old_detail=safe_url(original[6]);new_detail=safe_url(incoming[6])
+                if new_detail and (not original[6] or (
+                        old_detail and kind_of(old_detail)=="aggregate" and
+                        detail_rank(new_detail)<detail_rank(old_detail))):
+                    patch["G"]=incoming[6]
                 if patch:
                     item={"tab":day,"row":row,"expected_A_G":original[:7],"values":patch}
                     if "F" in patch: item["F_note"]=note

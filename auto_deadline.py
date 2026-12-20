@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect public Suto deadline lists, preserving explicit coverage and failures."""
 import argparse
+from collections import Counter
 import csv
 import re
 import sys
@@ -30,8 +31,9 @@ EXPORT_COLUMNS = (0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16)
 def export_row(row):
     if len(row) != 17:
         raise ValueError('v3.4 내부 행 형식(17열) 불일치')
-    from multisource import kind_of, safe_url
+    from multisource import display_title, kind_of, safe_url, title_parts
     values = [row[i] for i in EXPORT_COLUMNS]
+    values[3] = display_title(*title_parts(values[3]))
     url = safe_url(values[5])
     detail = getattr(row, 'detail', '') or (url if kind_of(url)=='aggregate' else '')
     values[5] = url if url and kind_of(url) not in ('', 'aggregate') else ''
@@ -289,7 +291,15 @@ def style_sheet(sheet, widths):
 
 
 def save(results, out, stamp, *, include_overview=True):
-    results = list(results)
+    from multisource import detail_rank
+    def with_link_counts(rows, status):
+        status = list(status)
+        counts = Counter(urlsplit(export_row(row)[6]).hostname or '링크 없음' for row in rows.values())
+        if counts:
+            summary = ', '.join(f'{host} {n}건' for host,n in counts.most_common())
+            status[-1] = ' / '.join(filter(None,[status[-1], 'G열 상세 링크: '+summary]))
+        return rows,status
+    results = [with_link_counts(rows,status) for rows,status in results]
     out.mkdir(parents=True, exist_ok=True)
     book = Workbook()
     report = book.active
@@ -300,8 +310,11 @@ def save(results, out, stamp, *, include_overview=True):
     style_sheet(report, [16, 26, 15, 28, 18, 25, 95])
     # Export observations as-is; semantic merging belongs upstream, never to a
     # dictionary keyed by a source-specific ID. Preserve across dates/sources.
-    allrows = [row for rows, _ in results for row in rows.values()]
-    groups = ([('전체', allrows)] if include_overview else []) + [(status[0], list(rows.values())) for rows, status in results]
+    def rank(row):
+        return detail_rank(export_row(row)[6])
+    days = [(status[0], sorted(rows.values(), key=rank)) for rows,status in results]
+    allrows = [row for _, rows in days for row in rows]
+    groups = ([('전체', allrows)] if include_overview else []) + days
     for name, rows in groups:
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
@@ -367,6 +380,10 @@ def main():
     ap.add_argument('--end', type=date.fromisoformat, help='종료 마감일 YYYY-MM-DD (기본 시작일)')
     ap.add_argument('--max-pages', type=int, default=40, help='날짜별 최대 수집 페이지')
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
+    ap.add_argument('--interval-range', nargs=2, type=float, metavar=('MIN','MAX'), help='허용된 요청의 무작위 대기 범위(초)')
+    ap.add_argument('--freeticket', type=Path, help='먼저 가져올 프리티켓 MIA JSON')
+    ap.add_argument('--allow-freeticket-live', action='store_true', help='허용된 프리티켓 공개 목록 우선 수집')
+    ap.add_argument('--allow-moadeuk-live', action='store_true', help='허용된 모아득 공개 목록 수집 (프리티켓 다음)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
     ap.add_argument('--timeout', type=float, default=75)
     ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
@@ -383,20 +400,24 @@ def main():
     today = datetime.now(KST).date()
     start = args.start or today
     end = args.end or (start if args.start else start + timedelta(days=2))
-    if not args.allow_suto_live and not args.allow_eventskr_live and not args.saved and not args.resume:
+    if not (args.allow_suto_live or args.allow_eventskr_live or args.allow_freeticket_live or args.allow_moadeuk_live or args.saved or args.resume or args.freeticket):
         ap.error('저장 자료 --import 를 지정하세요. 자동 수집은 허용이 확인된 경우에만 선택합니다.')
     try:
         validate_range(start, end)
+        pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None,
+                            interval_range=args.interval_range)
     except ValueError as exc:
         ap.error(str(exc))
-    pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
-    print(f"마감일 {start} ~ {end} | 요청 간격 {pace.interval:g}초", flush=True)
+    spacing = ' ~ '.join(map(str,args.interval_range)) if args.interval_range else f'{pace.interval:g}'
+    print(f"마감일 {start} ~ {end} | 요청 간격 {spacing}초", flush=True)
     if pace.interactive:
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
                         timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
-                        saved_paths=args.saved, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
-                        include_overview=args.include_overview,live_eventskr=args.allow_eventskr_live)
+                        saved_paths=args.saved, freeticket_path=args.freeticket, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
+                        include_overview=args.include_overview,live_eventskr=args.allow_eventskr_live,
+                        live_freeticket=args.allow_freeticket_live,
+                        live_moadeuk=args.allow_moadeuk_live)
     return 0 if outcome.complete else 2
 
 

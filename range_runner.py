@@ -4,9 +4,12 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import Event, Lock
 import math
+import json
+import random
+from urllib.parse import urlsplit
 import time
 from auto_deadline import KST, collect, save
-from request_pacer import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL
+from request_pacer import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL, validate_interval_range
 
 SUCCESS = {'확인 범위 완료', '명시적 빈 목록 확인'}
 
@@ -25,13 +28,14 @@ def dates_between(start, end):
 
 class GuiPacer:
     def __init__(self, interval=DEFAULT_INTERVAL, stop=None, notify=None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, interval_range=None):
         self.stop = stop if stop is not None else Event()
         self.notify = notify or (lambda text: None)
         self.clock = clock
         self._interval = interval
         self._lock = Lock()
         self.started = False
+        self.bounds = validate_interval_range(*interval_range) if interval_range is not None else None
 
     @property
     def interval(self):
@@ -49,15 +53,17 @@ class GuiPacer:
             self.started = True
             return
         start = self.clock()
+        delay = random.uniform(*self.bounds) if self.bounds else None
         previous = None
         while not self.stop.is_set():
-            remaining = self.interval - (self.clock() - start)
+            interval = self.interval if delay is None else delay
+            remaining = interval - (self.clock() - start)
             if remaining <= 0:
                 return
             seconds = math.ceil(remaining)
-            state = (seconds, self.interval)
+            state = (seconds, interval)
             if state != previous:
-                self.notify(f'다음 페이지까지 {seconds}초 · 간격 {self.interval:g}초')
+                self.notify(f'다음 페이지까지 {seconds}초 · 간격 {interval:.1f}초')
                 previous = state
             self.stop.wait(min(remaining, 0.2))
 
@@ -73,9 +79,10 @@ class Outcome:
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
               max_pages=40, timeout=75, browser_factory=None, now=None, clock=None,
               saved_paths=(), captured_on=None, live_suto=True, resume_path=None,
-              include_overview=True, live_eventskr=False):
+              include_overview=True, live_eventskr=False, freeticket_path=None, live_freeticket=False,
+              live_moadeuk=False):
     from batch_journal import BatchJournal
-    from multisource import read_saved, combine_imports
+    from multisource import read_saved, combine_imports, import_capture
     days = dates_between(start, end)
     stop = stop or (lambda: False)
     notify = notify or (lambda message: None)
@@ -84,7 +91,7 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
     clock = clock or (lambda: datetime.now(KST).date())
     out = Path(out)
     stamp = f'{start:%Y%m%d}-{end:%Y%m%d}_{now:%Y%m%d_%H%M%S_%f}'
-    if resume_path and (live_suto or live_eventskr):
+    if resume_path and (live_suto or live_eventskr or live_freeticket or live_moadeuk):
         raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다. 저장 자료만 추가하세요.')
     journal_path = Path(resume_path) if resume_path else out/'.suto-checkpoints'/(stamp+'.sqlite3')
     results = []
@@ -96,15 +103,60 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
         if resume_path:
             records = journal.recover()
             messages.append(f'이전 체크포인트 {len(records)}건 복구 (현재 상태 미검증)')
-        for path in saved_paths:
+        if live_freeticket and not stop() and clock()==now.date():
+            from public_freeticket import collect_freeticket
+            partial = []
+            coverage = []
+            def save_freeticket(items):
+                partial[:] = items
+                journal.record_observations('live:freeticket',items)
+            try:
+                collect_freeticket(start,end,now.date(),pace,stop,clock,notify,
+                                   save_freeticket,max_steps=max_pages,coverage=coverage)
+                msg = f'프리티켓 공개 목록: 선택 기간 {len(partial)}건'
+            except Exception as exc:
+                msg = f'프리티켓 부분/미확인: {len(partial)}건 · {type(exc).__name__}: {exc}'
+            records.extend(partial)
+            messages.extend(coverage)
+            messages.append(msg)
+            notify(msg)
+        if live_moadeuk and not stop() and clock()==now.date():
+            from public_moadeuk import collect_moadeuk
+            partial_md = []
+            coverage_md = []
+            def save_moadeuk(items):
+                partial_md[:] = items
+                journal.record_observations('live:moadeuk',items)
+            try:
+                collect_moadeuk(start,end,now.date(),pace,stop,clock,notify,
+                                save_moadeuk,max_steps=max_pages,coverage=coverage_md)
+                msg = f'모아득 공개 목록: 선택 기간 {len(partial_md)}건'
+            except Exception as exc:
+                msg = f'모아득 부분/미확인: {len(partial_md)}건 · {type(exc).__name__}: {exc}'
+            records.extend(partial_md)
+            messages.extend(coverage_md)
+            messages.append(msg)
+            notify(msg)
+        priority = Path(freeticket_path) if freeticket_path else None
+        planned = dict.fromkeys(([priority] if priority else []) + [Path(p) for p in saved_paths])
+        for path in planned:
             if stop():
                 reason = '사용자가 수집 중지'
                 break
             try:
-                items = [r for r in read_saved(path,captured_on) if start <= r.due <= end]
+                if path == priority:
+                    doc = json.loads(path.read_text(encoding='utf-8-sig'))
+                    host = urlsplit(doc.get('page', {}).get('url', '')).hostname
+                    if host not in ('freeticket.co.kr', 'www.freeticket.co.kr'):
+                        raise ValueError('프리티켓 캡처 URL을 확인할 수 없습니다.')
+                    imported = import_capture(doc)
+                else:
+                    imported = read_saved(path,captured_on)
+                items = [r for r in imported if start <= r.due <= end]
                 journal.record_import(path,items)
                 records.extend(items)
-                msg = f'{Path(path).name}: 저장 자료 {len(items)}건 (선택 기간; 전체 범위 미검증)'
+                source = '프리티켓 우선 가져오기' if path == priority else path.name
+                msg = f'{source}: 파싱 {len(imported)}건 · 대상 기간 {len(items)}건 (전체 범위 미검증)'
             except Exception as exc:
                 msg = f'{Path(path).name}: 가져오기 실패 {type(exc).__name__}: {exc}'
             messages.append(msg)

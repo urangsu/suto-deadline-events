@@ -6,7 +6,8 @@ unexpected or unavailable response stops the source, with no retry or bypass.
 from dataclasses import dataclass,field
 from datetime import datetime
 from urllib.parse import urljoin,urlsplit,parse_qs
-from urllib.request import Request,build_opener,HTTPRedirectHandler
+from urllib.request import Request,build_opener,HTTPRedirectHandler,HTTPSHandler
+from public_http import public_tls_context
 from urllib.robotparser import RobotFileParser
 from urllib.error import HTTPError
 import time
@@ -37,7 +38,7 @@ class PublicReader:
         self.pace=pace
         self.stop=stop
         self.timeout=min(timeout,30)
-        self.opener=build_opener(NoRedirect)
+        self.opener=build_opener(NoRedirect,HTTPSHandler(context=public_tls_context()))
         self.robots=None
         self.delay=0
         self.last=None
