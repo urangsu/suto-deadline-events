@@ -8,10 +8,10 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from auto_deadline import KST
-from range_runner import ALL_SITES, SITE_LABELS, GuiPacer, run_range, validate_range
+from range_runner import GuiPacer, run_range, validate_range
 from request_pacer import DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL, STEP
 
-DEFAULT_OUT = Path('/Users/su/Desktop/유틸리티/SUTO-Auto-v3-Mac/결과')
+DEFAULT_OUT = Path.home() / 'Documents' / 'SUTO 마감결과'
 
 
 class DatePicker(tk.Toplevel):
@@ -75,7 +75,6 @@ class App:
         self.start = tk.StringVar(value=today)
         self.end = tk.StringVar(value=today)
         self.interval = tk.IntVar(value=DEFAULT_INTERVAL)
-        self.site_vars = {key: tk.BooleanVar(value=True) for key in ALL_SITES}
         self.out = tk.StringVar(value=str(DEFAULT_OUT))
         self.status = tk.StringVar(value='수집 대기')
         self.count = tk.StringVar(value='0건')
@@ -118,16 +117,9 @@ class App:
         ttk.Label(speed,text='초').pack(side='left',padx=(0,8))
         ttk.Button(speed,text='+',width=4,command=lambda:self.adjust(STEP)).pack(side='left')
         ttk.Label(speed,text='  실행 중 변경 가능').pack(side='left')
-        ttk.Label(settings, text='수집 사이트').grid(row=5, column=0, sticky='w', pady=5)
-        sites_frame = ttk.Frame(settings)
-        sites_frame.grid(row=5, column=1, columnspan=2, sticky='w', pady=5)
-        for key in ALL_SITES:
-            chk = ttk.Checkbutton(sites_frame, text=SITE_LABELS[key], variable=self.site_vars[key])
-            chk.pack(side='left', padx=(0, 12))
-            self.locked.append(chk)
-        ttk.Label(settings, text='저장 위치').grid(row=6, column=0, sticky='w', pady=5)
-        out_entry = ttk.Entry(settings,textvariable=self.out,state='readonly');out_entry.grid(row=6,column=1,sticky='ew')
-        browse = ttk.Button(settings,text='변경',command=self.choose_folder);browse.grid(row=6,column=2,padx=(8,0));self.locked.append(browse)
+        ttk.Label(settings, text='저장 위치').grid(row=5, column=0, sticky='w', pady=5)
+        out_entry = ttk.Entry(settings,textvariable=self.out,state='readonly');out_entry.grid(row=5,column=1,sticky='ew')
+        browse = ttk.Button(settings,text='변경',command=self.choose_folder);browse.grid(row=5,column=2,padx=(8,0));self.locked.append(browse)
         actions = ttk.Frame(f);actions.grid(row=3,column=0,sticky='ew',pady=(14,10))
         self.start_button = ttk.Button(actions,text='수집 시작',command=self.launch);self.start_button.pack(side='left',ipadx=12,ipady=6)
         self.stop_button = ttk.Button(actions,text='수집 중지',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=8,ipadx=12,ipady=6)
@@ -178,21 +170,16 @@ class App:
     def launch(self):
         if self.running: return
         try:
-            start=date.fromisoformat(self.start.get());end=date.fromisoformat(self.end.get());total_days=validate_range(start,end)
-            selected_sites=tuple(key for key in ALL_SITES if self.site_vars[key].get())
-            if not selected_sites:
-                raise ValueError('수집할 사이트를 최소 1개 이상 선택하세요.')
-            total=total_days*len(selected_sites)
+            start=date.fromisoformat(self.start.get());end=date.fromisoformat(self.end.get());total=validate_range(start,end)
             out=Path(self.out.get());out.mkdir(parents=True,exist_ok=True)
         except (ValueError,OSError) as exc:
             messagebox.showerror('설정 확인',str(exc),parent=self.root);return
         self.stop_event=threading.Event(); self.pacer=GuiPacer(self.interval.get(),self.stop_event,lambda m:self.events.put(('status',m)))
         stop_event,pacer=self.stop_event,self.pacer
-        site_names=', '.join(SITE_LABELS[s] for s in selected_sites)
-        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}건 처리');self.count.set('0건');self.status.set('Chrome 실행 중');self.append(f'수집 시작 · {start} ~ {end} · 사이트: {site_names}')
+        self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('Chrome 실행 중');self.append(f'수집 시작 · {start} ~ {end}')
         def worker():
             try:
-                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,sites=selected_sites,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))))
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))))
                 self.events.put(('done',outcome))
             except Exception as exc:
                 self.events.put(('error',f'{type(exc).__name__}: {exc}'))
