@@ -1,6 +1,7 @@
 """Single request interval controller for macOS terminals and batch runs."""
 import math
 import os
+import random
 import select
 import sys
 import time
@@ -10,10 +11,15 @@ MIN_INTERVAL = 5
 MAX_INTERVAL = 120
 STEP = 5
 
+def validate_interval_range(low, high):
+    if not MIN_INTERVAL <= low <= high <= MAX_INTERVAL:
+        raise ValueError('페이지 간격은 5~120초이며 최소값은 최대값 이하여야 합니다.')
+    return low, high
+
 
 class RequestPacer:
     def __init__(self, interval=DEFAULT_INTERVAL, *, interactive=None,
-                 clock=time.monotonic, sleep=time.sleep, stream=None):
+                 clock=time.monotonic, sleep=time.sleep, stream=None, interval_range=None):
         self.interval = interval
         self.clock = clock
         self.sleep = sleep
@@ -21,6 +27,9 @@ class RequestPacer:
         self.interactive = (os.name == 'posix' and sys.stdin.isatty() and
                             self.stream.isatty()) if interactive is None else interactive
         self.started = False
+        self.bounds = validate_interval_range(*interval_range) if interval_range is not None else None
+        if self.bounds is not None:
+            self.interactive = False
 
     def adjust(self, key):
         if key in ('+', '='):
@@ -36,8 +45,9 @@ class RequestPacer:
             self.started = True
             return
         if not self.interactive:
-            print(f'다음 요청까지 {self.interval:g}초 대기', file=self.stream, flush=True)
-            self.sleep(self.interval)
+            delay = random.uniform(*self.bounds) if self.bounds else self.interval
+            print(f'다음 요청까지 {delay:.1f}초 대기', file=self.stream, flush=True)
+            self.sleep(delay)
             return
         import termios
         import tty

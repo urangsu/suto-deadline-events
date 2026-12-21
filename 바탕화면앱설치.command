@@ -18,7 +18,7 @@ TMP=$(mktemp -d "$HOME/Desktop/.suto-install.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 NEW="$TMP/SUTO 마감수집.app"
 mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources"
-for file in auto_deadline.py browser_fetch.py request_pacer.py range_runner.py suto_gui.py; do
+for file in auto_deadline.py browser_fetch.py request_pacer.py range_runner.py suto_gui.py multisource.py batch_journal.py public_eventskr.py public_freeticket.py public_moadeuk.py public_http.py; do
   cp "$file" "$NEW/Contents/Resources/"
 done
 cat > "$NEW/Contents/Info.plist" <<'PLIST'
@@ -30,8 +30,8 @@ cat > "$NEW/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIdentifier</key><string>com.yurang.suto-deadline</string>
 <key>CFBundleExecutable</key><string>SUTO</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>3.4</string>
-<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>3.8</string>
+<key>CFBundleVersion</key><string>8</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

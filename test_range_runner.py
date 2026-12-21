@@ -19,6 +19,22 @@ class FastPace:
     def wait(self): pass
 
 class RangeTests(unittest.TestCase):
+    def test_page_delay_drawn_from_range_once_per_request(self):
+        stop = Event()
+        notices = []
+        def notify(message):
+            notices.append(message)
+            stop.set()
+        pacer = GuiPacer(15,stop,notify,interval_range=(15,25))
+        with patch("range_runner.random.uniform",return_value=18.5) as draw:
+            pacer.wait()
+            draw.assert_not_called()
+            pacer.wait()
+            draw.assert_called_once_with(15,25)
+        self.assertIn("18.5초",notices[0])
+        with self.assertRaises(ValueError):
+            GuiPacer(interval_range=(25,15))
+
     def test_single(self): self.assertEqual(dates_between(TARGET,TARGET),[TARGET])
     def test_inclusive(self): self.assertEqual(dates_between(date(2026,12,31),date(2027,1,2)),[date(2026,12,31),date(2027,1,1),date(2027,1,2)])
     def test_bad_range(self):
@@ -46,7 +62,7 @@ class RangeTests(unittest.TestCase):
     def test_stop_before_start(self):
         with TemporaryDirectory() as tmp:
             o=run_range(TARGET,TARGET,Path(tmp),FastPace(),stop=lambda:True,browser_factory=lambda:self.fail('browser opened'))
-            self.assertTrue(o.stopped);self.assertIsNone(o.paths[0]);self.assertTrue(o.paths[1].exists());self.assertEqual(o.results[0][1][1],'미시도')
+            self.assertTrue(o.stopped);self.assertIsNone(o.paths[0]);self.assertIsNone(o.paths[1]);self.assertTrue(o.paths[2].exists());self.assertEqual(o.results[0][1][1],'미시도')
     def test_range_stop_keeps_first_page(self):
         stop=Event();calls=[]
         def fetch(url,timeout): calls.append(url);return fixture(),url

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Collect public Suto deadline lists, preserving explicit coverage and failures."""
 import argparse
+from collections import Counter
 import csv
 import re
 import sys
 import time
+import tempfile
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -13,13 +16,28 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 from openpyxl import Workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font, PatternFill
 from request_pacer import RequestPacer, DEFAULT_INTERVAL, MIN_INTERVAL, MAX_INTERVAL
 
 BASE = 'https://www.suto.co.kr'
 KST = ZoneInfo('Asia/Seoul')
 ROOT = Path(__file__).resolve().parent
-HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '상세 링크', '발표일(원문)', '당첨자 수', '이벤트 ID', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '버드 제출', '버드', '기타 제출', '기타']
+HEADERS = ['마감일', '응모처', '형태', '이벤트명', '경품', '이벤트 링크', '상세 링크', '다츠 제출', '다츠', '뮤즈 제출', '뮤즈', '기타1', '기타2']
+# Keep v3.4 collector row layout unchanged; only project it at export.
+EXPORT_COLUMNS = (0, 1, 2, 3, 4, 5, 9, 10, 11, 12, 15, 16)
+
+
+def export_row(row):
+    if len(row) != 17:
+        raise ValueError('v3.4 내부 행 형식(17열) 불일치')
+    from multisource import display_title, kind_of, safe_url, title_parts
+    values = [row[i] for i in EXPORT_COLUMNS]
+    values[3] = display_title(*title_parts(values[3]))
+    url = safe_url(values[5])
+    detail = getattr(row, 'detail', '') or (url if kind_of(url)=='aggregate' else '')
+    values[5] = url if url and kind_of(url) not in ('', 'aggregate') else ''
+    return values[:6] + [detail] + values[6:]
 
 
 def clean(value):
@@ -168,7 +186,7 @@ def parse_page(html, final_url, target, today, requested):
     return result
 
 
-def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None, stop=None, notify=None):
+def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: datetime.now(KST).date(), pace=None, stop=None, notify=None, checkpoint=None):
     stop = stop or (lambda: False)
     pending = {1}
     attempted, seen, rows, signatures = set(), set(), {}, set()
@@ -231,6 +249,8 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
             if duplicate:
                 notes.append(f'{n}쪽: 페이지 간 중복 ID {len(duplicate)}건(목록 변동 가능)')
             rows.update(p.rows)
+            if checkpoint is not None:
+                checkpoint(target, n, p.rows)
             if p.errors:
                 notes.extend(f'{n}쪽: {err}' for err in p.errors)
             else:
@@ -255,19 +275,31 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
 
 def style_sheet(sheet, widths):
     sheet.freeze_panes = 'A2'
-    sheet.auto_filter.ref = sheet.dimensions
+    # No automatic filter: all events must be visible by default.
+    sheet.auto_filter.ref = None
+    sheet.sheet_format.defaultRowHeight = 15.75
     for cell, width in zip(sheet[1], widths):
         sheet.column_dimensions[cell.column_letter].width = width
         cell.fill = PatternFill('solid', fgColor='14665B')
         cell.font = Font(color='FFFFFF', bold=True)
     for line in sheet.iter_rows(min_row=2):
+        sheet.row_dimensions[line[0].row].height = 15.75
         for cell in line:
             if isinstance(cell.value, str):
                 cell.data_type = 's'
-            cell.alignment = Alignment(wrap_text=True, vertical='top')
+            cell.alignment = Alignment(wrap_text=False, vertical='center')
 
 
-def save(results, out, stamp):
+def save(results, out, stamp, *, include_overview=True):
+    from multisource import detail_rank
+    def with_link_counts(rows, status):
+        status = list(status)
+        counts = Counter(urlsplit(export_row(row)[6]).hostname or '링크 없음' for row in rows.values())
+        if counts:
+            summary = ', '.join(f'{host} {n}건' for host,n in counts.most_common())
+            status[-1] = ' / '.join(filter(None,[status[-1], 'G열 상세 링크: '+summary]))
+        return rows,status
+    results = [with_link_counts(rows,status) for rows,status in results]
     out.mkdir(parents=True, exist_ok=True)
     book = Workbook()
     report = book.active
@@ -276,35 +308,70 @@ def save(results, out, stamp):
     for _, status in results:
         report.append(status)
     style_sheet(report, [16, 26, 15, 28, 18, 25, 95])
-    allrows = {}
-    for rows, _ in results:
-        allrows.update(rows)
-    groups = [('전체', allrows)] + [(status[0], rows) for rows, status in results]
+    # Export observations as-is; semantic merging belongs upstream, never to a
+    # dictionary keyed by a source-specific ID. Preserve across dates/sources.
+    def rank(row):
+        return detail_rank(export_row(row)[6])
+    days = [(status[0], sorted(rows.values(), key=rank)) for rows,status in results]
+    allrows = [row for _, rows in days for row in rows]
+    groups = ([('전체', allrows)] if include_overview else []) + days
     for name, rows in groups:
         sheet = book.create_sheet(name)
         sheet.append(HEADERS)
-        for row in rows.values():
-            sheet.append(row)
+        for row in rows:
+            values = export_row(row)
+            sheet.append(values)
             link = sheet.cell(sheet.max_row, 6)
-            link.hyperlink = row[5]
-            link.style = 'Hyperlink'
-        style_sheet(sheet, [16, 18, 18, 70, 45, 45, 20, 14, 16, 14, 35, 14, 35, 14, 35, 14, 35])
+            note = getattr(row, 'note', '')
+            if note:
+                link.comment = Comment(note[:30000], 'SUTO')
+            for col, label in ((6, '참여'), (7, '↗')):
+                if values[col-1]:
+                    cell = sheet.cell(sheet.max_row, col)
+                    cell.hyperlink = values[col-1]
+                    cell.value = label
+                    cell.style = 'Hyperlink'
+        style_sheet(sheet, [12, 10, 8, 38, 20, 6, 4, 5, 14, 5, 14, 11, 11])
     stem = '자동마감_'+stamp
     xlsx = out/(stem+'.xlsx')
     txt = out/(stem+'.txt')
-    # A failed zero-row run is a diagnostic, not an empty successful workbook.
-    if allrows or all(status[1] == '명시적 빈 목록 확인' for _, status in results):
-        book.save(xlsx)
-    else:
-        xlsx = None
-    with txt.open('w', encoding='utf-8-sig', newline='') as f:
-        writer = csv.writer(f, delimiter='\t')
-        writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
-        writer.writerows(status for _, status in results)
-        writer.writerow([])
-        writer.writerow(HEADERS)
-        writer.writerows(allrows.values())
-    return xlsx, txt
+    log = out/(stem+'.log')
+    # Empty input is not positive evidence of a successful empty collection.
+    confirmed_empty = bool(results) and all(
+        status[1] == '명시적 빈 목록 확인' for _, status in results
+    )
+    if not (allrows or confirmed_empty):
+        xlsx = txt = None
+    targets = [p for p in (xlsx, txt, log) if p is not None]
+    if any(p.exists() for p in targets):
+        raise FileExistsError('동일 이름의 기존 산출물 보존: ' + stem)
+    # Stage every file before publishing. Never overwrite a prior batch.
+    with tempfile.TemporaryDirectory(prefix='.suto-', dir=out) as staging:
+        stage = Path(staging)
+        if xlsx is not None:
+            book.save(stage/xlsx.name)
+            with (stage/txt.name).open('w', encoding='utf-8-sig', newline='') as f:
+                writer = csv.writer(f, delimiter='\t')
+                writer.writerow(HEADERS)
+                writer.writerows(export_row(row) for row in allrows)
+        with (stage/log.name).open('w', encoding='utf-8-sig', newline='') as f:
+            writer = csv.writer(f, delimiter='\t')
+            writer.writerow(['날짜', '상태', '고유 이벤트', '검증된 페이지', '마지막 페이지', '미검증 페이지', '비고'])
+            writer.writerows(status for _, status in results)
+            if not results:
+                writer.writerow(['', '미시도', 0, '', '미확인', '', '수집 결과 없음: 정상 빈 목록으로 판단하지 않음'])
+        published = []
+        try:
+            for target in targets:
+                # Same filesystem, atomic no-clobber publish per file.
+                os.link(stage/target.name, target)
+                published.append(target)
+        except OSError:
+            for target in published:
+                target.unlink(missing_ok=True)
+            raise
+    book.close()
+    return xlsx, txt, log
 
 
 def main():
@@ -313,26 +380,44 @@ def main():
     ap.add_argument('--end', type=date.fromisoformat, help='종료 마감일 YYYY-MM-DD (기본 시작일)')
     ap.add_argument('--max-pages', type=int, default=40, help='날짜별 최대 수집 페이지')
     ap.add_argument('--interval', type=float, default=DEFAULT_INTERVAL, help='요청 간격(기본 20초, 5~120초)')
+    ap.add_argument('--interval-range', nargs=2, type=float, metavar=('MIN','MAX'), help='허용된 요청의 무작위 대기 범위(초)')
+    ap.add_argument('--freeticket', type=Path, help='먼저 가져올 프리티켓 MIA JSON')
+    ap.add_argument('--allow-freeticket-live', action='store_true', help='허용된 프리티켓 공개 목록 우선 수집')
+    ap.add_argument('--allow-moadeuk-live', action='store_true', help='허용된 모아득 공개 목록 수집 (프리티켓 다음)')
     ap.add_argument('--no-interactive', action='store_true', help='키보드 조절 없이 고정 간격 사용')
     ap.add_argument('--timeout', type=float, default=75)
     ap.add_argument('--out', type=Path, default=ROOT/'마감결과')
+    ap.add_argument('--import', dest='saved', type=Path, action='append', default=[], help='저장 HTML 또는 MIA JSON (반복 지정)')
+    ap.add_argument('--captured-on', type=date.fromisoformat, help='HTML 상대 마감일 기준 캡처일 YYYY-MM-DD')
+    ap.add_argument('--allow-suto-live', action='store_true', help='사이트의 명시적 자동 수집 허용 확인 시에만 사용')
+    ap.add_argument('--resume', type=Path, help='이전 작업의 SQLite 체크포인트 경로')
+    ap.add_argument('--allow-eventskr-live', action='store_true', help='이벤트코리아 자동 수집 허용 확인 시만 선택 (robots.txt 검사 필수)')
+    ap.add_argument('--include-overview', action='store_true', help='정적 전체 탭도 저장 (Google Sheets 작업 원장에서는 비권장)')
     args = ap.parse_args()
     if args.max_pages < 1 or args.max_pages > 200 or not MIN_INTERVAL <= args.interval <= MAX_INTERVAL or not 1 <= args.timeout <= 120:
         ap.error('max-pages 1~200, interval 5~120, timeout 1~120')
     from range_runner import run_range, validate_range
     today = datetime.now(KST).date()
     start = args.start or today
-    end = args.end or start
+    end = args.end or (start if args.start else start + timedelta(days=2))
+    if not (args.allow_suto_live or args.allow_eventskr_live or args.allow_freeticket_live or args.allow_moadeuk_live or args.saved or args.resume or args.freeticket):
+        ap.error('저장 자료 --import 를 지정하세요. 자동 수집은 허용이 확인된 경우에만 선택합니다.')
     try:
         validate_range(start, end)
+        pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None,
+                            interval_range=args.interval_range)
     except ValueError as exc:
         ap.error(str(exc))
-    pace = RequestPacer(args.interval, interactive=False if args.no_interactive else None)
-    print(f"마감일 {start} ~ {end} | 요청 간격 {pace.interval:g}초", flush=True)
+    spacing = ' ~ '.join(map(str,args.interval_range)) if args.interval_range else f'{pace.interval:g}'
+    print(f"마감일 {start} ~ {end} | 요청 간격 {spacing}초", flush=True)
     if pace.interactive:
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
-                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True))
+                        timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
+                        saved_paths=args.saved, freeticket_path=args.freeticket, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
+                        include_overview=args.include_overview,live_eventskr=args.allow_eventskr_live,
+                        live_freeticket=args.allow_freeticket_live,
+                        live_moadeuk=args.allow_moadeuk_live)
     return 0 if outcome.complete else 2
 
 
