@@ -1,4 +1,5 @@
 """Read FreeTicket's public list without participation or account actions."""
+import re
 from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
@@ -13,31 +14,46 @@ BASE_URL = BASE["freeticket"]
 CARD = "#list article.deal-row[data-deal][data-ends]:not([data-ad])"
 
 
-def parse_cards(html, start, end):
+def parse_cards(html, start, end, rejected=None):
     records = []
     for card in BeautifulSoup(html, "html.parser").select(CARD):
+        def reject(reason):
+            if rejected is not None:
+                rejected[card["data-deal"]] = (reason, card["data-ends"], clean(card.get_text(" ", strip=True))[:350])
         if card.has_attr("data-shop"):
+            reject("쇼핑 카드")
             continue
         organizer = card.select_one(".organizer")
         head = card.select_one(".benefit a[href]")
         steps = card.select_one(".row-steps")
         meta = card.select_one(".row-meta")
         if not all((organizer, head, steps, meta)):
+            reject("필수 요소 누락")
             continue
         try:
             instant = datetime.fromisoformat(card["data-ends"])
             if instant.tzinfo is None:
+                reject("시간대 누락")
                 continue
             due = (instant.astimezone(KST)-timedelta(microseconds=1)).date()
         except ValueError:
+            reject("마감 시각 오류")
             continue
-        dates = [(int(m),int(d)) for m,d in FREETICKET_DUE_RE.findall(meta.get_text(" ", strip=True))]
-        if dates != [(due.month, due.day)] or not start <= due <= end:
+        label = meta.get_text(" ", strip=True)
+        years = re.findall(r"(\d{4})(?:년|\.)\s*\d{1,2}(?:월|\.)", label)
+        label = re.sub(r"\d{4}\.(\d{1,2})\.(\d{1,2})\.?", r"\1월 \2일", label)
+        label = re.sub(r"(자정|랭킹)\s*마감", "마감", label)
+        dates = [(int(m),int(d)) for m,d in FREETICKET_DUE_RE.findall(label)]
+        if dates != [(due.month, due.day)] or any(int(y)!=due.year for y in years):
+            reject("표시 마감일 누락 또는 불일치")
+            continue
+        if not start <= due <= end:
             continue
         host = clean(" ".join(organizer.find_all(string=True, recursive=False)))
         step, gift = (clean(n.get_text(" ", strip=True)) for n in (steps,head))
         detail = safe_url(head["href"], BASE_URL)
         if not (host and step and gift and detail.startswith(BASE_URL+"/deal/")):
+            reject("주최사 누락" if not host else "참여 방법·경품·상세 링크 미확인")
             continue
         kind = next((k for k in ("설문","회원가입","방문","댓글","퀴즈") if k in step),"기타")
         platform = next((k for k in ("전시장","인스타그램","유튜브","홈페이지") if k in step),"미확인")
@@ -45,12 +61,12 @@ def parse_cards(html, start, end):
     return [r for r in records if r]
 
 
-def collect_freeticket(start, end, today, pace, stop, clock, notify, checkpoint, *, max_steps=40, coverage=None):
+def collect_freeticket(start, end, today, pace, stop, clock, notify, checkpoint, *, max_steps=40, coverage=None, rejected=None):
     from playwright.sync_api import sync_playwright
 
     def check():
-        if stop() or clock()!=today:
-            raise RuntimeError("사용자 중지 또는 KST 날짜 변경")
+        if stop():
+            raise RuntimeError("사용자 중지")
 
     check()
     robots_url = BASE_URL+"/robots.txt"
@@ -103,7 +119,7 @@ def collect_freeticket(start, end, today, pace, stop, clock, notify, checkpoint,
                     visible=page.locator(CARD+":visible")
                     before=visible.count()
                     html=visible.evaluate_all("(cards) => '<div id=\"list\">' + cards.map(c=>c.outerHTML).join('') + '</div>'")
-                    parsed=parse_cards(html,date.min,date.max)
+                    parsed=parse_cards(html,date.min,date.max,rejected)
                     selected=[r for r in parsed if start<=r.due<=end]
                     for record in selected:
                         seen[record.fallback]=record
@@ -123,7 +139,7 @@ def collect_freeticket(start, end, today, pace, stop, clock, notify, checkpoint,
                     more.click()
                     page.wait_for_function("(x) => [...document.querySelectorAll(x[0])].filter(c=>!c.hidden && c.getClientRects().length).length > x[1] || document.querySelector('#list-more').hidden",arg=[CARD,before])
             expand()
-            if urlsplit(page.url).query=="view=soon" and end>today+timedelta(days=2):
+            if urlsplit(page.url).query=="view=soon" and end>clock()+timedelta(days=2):
                 pace.wait()
                 check()
                 page.locator('button[data-view=""]').click()

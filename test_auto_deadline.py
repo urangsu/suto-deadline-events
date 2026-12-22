@@ -97,9 +97,14 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_page('<html>login</html>',source_url(TARGET,1),TARGET,TODAY,1)
     def test_midnight(self):
-        rows,status=collect(TARGET,TODAY,40,0,1,lambda *args: self.fail('called'),lambda:TARGET)
-        self.assertFalse(rows)
-        self.assertIn('날짜 변경',status[-1])
+        days = iter([TODAY, TARGET])
+        def fetch(url, timeout):
+            second = 'page=2' in url
+            return fixture(2 if second else 1, '2' if second else '1',
+                           '오늘' if second else '내일'), url
+        rows,status=collect(TARGET,TODAY,40,0,1,fetch,lambda:next(days))
+        self.assertEqual(set(rows),{'1','2'})
+        self.assertEqual(status[1],'확인 범위 완료')
     def test_source_url(self):
         self.assertEqual(source_url(TARGET,1),'https://www.suto.co.kr/cpevent?isActive=1&event_date=2026-12-15&calOpt=end')
         self.assertEqual(source_url(TARGET,2),source_url(TARGET,1)+'&page=2')

@@ -74,13 +74,14 @@ class Outcome:
     paths: tuple
     complete: bool
     stopped: bool
+    warnings: tuple = ()
 
 
 def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
               max_pages=40, timeout=75, browser_factory=None, now=None, clock=None,
               saved_paths=(), captured_on=None, live_suto=True, resume_path=None,
               include_overview=True, live_eventskr=False, freeticket_path=None, live_freeticket=False,
-              live_moadeuk=False):
+              live_moadeuk=False, retry_from=None, site_progress=None):
     from batch_journal import BatchJournal
     from multisource import read_saved, combine_imports, import_capture
     days = dates_between(start, end)
@@ -93,6 +94,18 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
     stamp = f'{start:%Y%m%d}-{end:%Y%m%d}_{now:%Y%m%d_%H%M%S_%f}'
     if resume_path and (live_suto or live_eventskr or live_freeticket or live_moadeuk):
         raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다. 저장 자료만 추가하세요.')
+    selected = {'프리티켓':live_freeticket, '모아득':live_moadeuk,
+                '슈퍼투데이':live_suto, '이벤트코리아':live_eventskr}
+    if retry_from and (resume_path or not any(selected.values())):
+        raise ValueError('재수집할 사이트를 선택하세요. 오프라인 복구와 동시에 사용할 수 없습니다.')
+    previous = BatchJournal.snapshot(retry_from,start,end) if retry_from else []
+    counts = {name:0 for name,enabled in selected.items() if enabled}
+    warnings = []
+    def update(name, count):
+        counts[name] = count
+        if site_progress:
+            site_progress(counts.copy())
+
     journal_path = Path(resume_path) if resume_path else out/'.suto-checkpoints'/(stamp+'.sqlite3')
     results = []
     records = []
@@ -100,43 +113,61 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
     reason = '이전 날짜 수집 중단' if live_suto else '저장 자료 모드: 실시간 목록 미시도'
     with BatchJournal(journal_path,start,end,resume=bool(resume_path)) as journal:
         notify(f'작업 복구 파일: {journal_path}')
+        if retry_from:
+            journal.record_observations('previous',previous)
         if resume_path:
             records = journal.recover()
             messages.append(f'이전 체크포인트 {len(records)}건 복구 (현재 상태 미검증)')
-        if live_freeticket and not stop() and clock()==now.date():
-            from public_freeticket import collect_freeticket
+        if live_freeticket and not stop():
             partial = []
             coverage = []
+            rejected = {}
             def save_freeticket(items):
                 partial[:] = items
+                update('프리티켓',len(items))
                 journal.record_observations('live:freeticket',items)
             try:
+                from public_freeticket import collect_freeticket
                 collect_freeticket(start,end,now.date(),pace,stop,clock,notify,
-                                   save_freeticket,max_steps=max_pages,coverage=coverage)
+                                   save_freeticket,max_steps=max_pages,coverage=coverage,rejected=rejected)
                 msg = f'프리티켓 공개 목록: 선택 기간 {len(partial)}건'
             except Exception as exc:
                 msg = f'프리티켓 부분/미확인: {len(partial)}건 · {type(exc).__name__}: {exc}'
+                warnings.append(msg)
+            if rejected:
+                report = journal_path.with_suffix('.freeticket.json')
+                try:
+                    report.write_text(json.dumps(rejected,ensure_ascii=False,indent=2),encoding='utf-8')
+                    coverage.append(f'프리티켓 제외 {len(rejected)}건 · {report.name}')
+                except OSError as exc:
+                    warnings.append(f'프리티켓 제외 사유 저장 실패: {exc}')
             records.extend(partial)
             messages.extend(coverage)
             messages.append(msg)
             notify(msg)
-        if live_moadeuk and not stop() and clock()==now.date():
-            from public_moadeuk import collect_moadeuk
+        elif live_freeticket:
+            messages.append('프리티켓 미시도: 사용자 중지')
+        if live_moadeuk and not stop():
             partial_md = []
             coverage_md = []
             def save_moadeuk(items):
                 partial_md[:] = items
+                update('모아득',len(items))
                 journal.record_observations('live:moadeuk',items)
             try:
+                from public_moadeuk import collect_moadeuk
                 collect_moadeuk(start,end,now.date(),pace,stop,clock,notify,
                                 save_moadeuk,max_steps=max_pages,coverage=coverage_md)
                 msg = f'모아득 공개 목록: 선택 기간 {len(partial_md)}건'
             except Exception as exc:
                 msg = f'모아득 부분/미확인: {len(partial_md)}건 · {type(exc).__name__}: {exc}'
+                warnings.append(msg)
             records.extend(partial_md)
             messages.extend(coverage_md)
             messages.append(msg)
             notify(msg)
+        elif live_moadeuk:
+            messages.append('모아득 미시도: 사용자 중지')
         priority = Path(freeticket_path) if freeticket_path else None
         planned = dict.fromkeys(([priority] if priority else []) + [Path(p) for p in saved_paths])
         for path in planned:
@@ -175,16 +206,22 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
                         if stop():
                             reason = '사용자가 수집 중지'
                             break
+                        pages = {}
+                        prior = sum(len(rows) for rows,_ in results)
+                        def save_page(day, number, rows):
+                            journal.record_page(day,number,rows)
+                            pages.update(rows)
+                            update('슈퍼투데이', prior+len(pages))
                         result = collect(target, now.date(), max_pages, pace.interval, timeout,
                                          fetcher=fetcher, clock=clock, pace=pace, stop=stop, notify=notify,
-                                         checkpoint=journal.record_page)
+                                         checkpoint=save_page)
                         results.append(result)
                         notify(f'{target} | {result[1][1]} | {len(result[0])}건' + (f' | {result[1][-1]}' if result[1][-1] else ''))
                         progress(len(results), len(days), sum(len(r) for r, _ in results))
                         if stop() or result[1][1] == '사용자 중지':
                             reason = '사용자가 수집 중지'
                             break
-                        if result[1][1] == '수집 중단/검증 필요' or clock() != now.date() or (not result[0] and result[1][1] not in SUCCESS):
+                        if result[1][1] == '수집 중단/검증 필요' or (not result[0] and result[1][1] not in SUCCESS):
                             break
             elif stop():
                 reason = '사용자가 수집 중지'
@@ -196,23 +233,54 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
             notify(reason)
         for target in days[len(results):]:
             results.append(({}, [target.isoformat(), '미시도', 0, '', '미확인', '', reason]))
-        if live_eventskr and not stop() and clock()==now.date():
+        if live_eventskr and not stop():
+            def save_events(items):
+                journal.record_observations('live:eventskr',items)
+                update('이벤트코리아',len({r.fallback or r.key for r in items}))
             try:
                 from public_eventskr import collect_eventskr
                 extra=collect_eventskr(start,end,now.date(),pace,stop,notify,
                     max_pages=max_pages,timeout=timeout,clock=clock,
-                    checkpoint=lambda r:journal.record_observations('live:eventskr',r))
+                    checkpoint=save_events)
                 records.extend(extra.records)
+                update('이벤트코리아',len(extra.records))
                 msg=f'이벤트코리아 | {extra.pages}쪽 · 상세 {extra.details}건 · {len(extra.records)}건 | {extra.note}'
             except Exception as exc:
                 msg=f'이벤트코리아 실패: {type(exc).__name__}: {exc}'
+                warnings.append(msg)
+            else:
+                if not extra.complete:
+                    warnings.append(msg)
             messages.append(msg)
             notify(msg)
         elif live_eventskr:
-            messages.append('이벤트코리아 미시도: 중지 또는 날짜 변경')
+            messages.append('이벤트코리아 미시도: 사용자 중지')
+        if live_suto:
+            messages.append(f'슈퍼투데이 {sum(len(rows) for rows,_ in results)}건 · 검증 {sum(st[1] in SUCCESS for _,st in results)}/{len(days)}일')
+            if any(st[1] not in SUCCESS for _,st in results):
+                warnings.append(messages[-1])
+        for name,count in counts.items():
+            if name == '슈퍼투데이' and all(st[1] == '명시적 빈 목록 확인' for _,st in results):
+                continue
+            if not count:
+                warnings.append(f'{name}: 기간 내 확보 0건')
+        if counts:
+            summary = ' · '.join(f'{k} {v}건' for k,v in counts.items())
+            messages.append('병합 전 | '+summary)
+            notify(summary)
+        if retry_from:
+            # Keep old rows on a partial refresh, but prefer the new observation
+            # for an identical source URL. Do not carry stale duplicates forward.
+            from multisource import from_suto
+            fresh = records + [from_suto(r) for rows,_ in results for r in rows.values()]
+            observed = {(r.source,r.fallback) for r in fresh if r.fallback}
+            kept = [r for r in previous if not r.fallback or (r.source,r.fallback) not in observed]
+            journal.record_observations('previous',kept)
+            records.extend(kept)
+            messages.append(f'이전 자료 유지 {len(kept)}건 (현재 상태 미검증)')
         results = combine_imports(results, records, start, end, messages)
         # A partial/unknown import is not evidence of a complete run.
-        if messages and not records:
+        if warnings or retry_from or (messages and not records and (live_freeticket or live_moadeuk or live_eventskr or saved_paths or freeticket_path)):
             for _,status in results:
                 if status[1] in SUCCESS:
                     status[1]='부분 수집/검증 필요'
@@ -222,4 +290,4 @@ def run_range(start, end, out, pace, *, stop=None, notify=None, progress=None,
             notify(f'저장: {path}')
     progress(sum(s[1]!='미시도' for _,s in results),len(days),sum(len(r) for r,_ in results))
     complete = all(s[1] in SUCCESS for _, s in results)
-    return Outcome(results, paths, complete, stop() or reason == '사용자가 수집 중지')
+    return Outcome(results, paths, complete, stop() or reason == '사용자가 수집 중지', tuple(warnings))

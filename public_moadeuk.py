@@ -103,11 +103,11 @@ def parse_cards(html, start, end, today):
 
 
 def collect_moadeuk(start, end, today, pace, stop, clock, notify, checkpoint, *, max_steps=40, coverage=None):
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
 
     def check():
-        if stop() or clock() != today:
-            raise RuntimeError("사용자 중지 또는 KST 날짜 변경")
+        if stop():
+            raise RuntimeError("사용자 중지")
 
     check()
     robots_url = BASE_URL + "/robots.txt"
@@ -133,6 +133,7 @@ def collect_moadeuk(start, end, today, pace, stop, clock, notify, checkpoint, *,
                     u.scheme != "https"
                     or host != "moadeuk.com"
                     or route.request.method != "GET"
+                    or not robots.can_fetch("*", route.request.url)
                     or u.path.startswith(DISALLOWED_PREFIXES)
                 ):
                     route.abort()
@@ -142,60 +143,37 @@ def collect_moadeuk(start, end, today, pace, stop, clock, notify, checkpoint, *,
             context.route("**/*", guard)
             page = context.new_page()
             page.set_default_timeout(15000)
-            pace.wait()
-            check()
-            response = page.goto(LIST_URL, wait_until="domcontentloaded", timeout=25000)
-            if not response or not response.ok:
-                raise RuntimeError("모아득 목록 응답 실패")
-            page.locator("section#giveaway-results article").first.wait_for(state="visible")
-            sort_sel = page.locator('select[aria-label="응모 정렬"]').first
-            if sort_sel.is_visible():
-                sort_sel.select_option("deadline")
-                notify("모아득 | 마감 임박순 정렬 적용")
-                page.wait_for_timeout(1200)
-
-            for page_num in range(1, max_steps + 1):
-                check()
-                html = page.content()
-                _, total_pages = parse_page_info(html)
-                all_on_page = parse_cards(html, date.min, date.max, today)
-                selected = [r for r in all_on_page if start <= r.due <= end]
-                for rec in selected:
-                    seen[rec.fallback] = rec
-                checkpoint(list(seen.values()))
-                info = (
-                    f"모아득 | {page_num}/{total_pages or '?'}쪽"
-                    f" · 기간 일치 {len(selected)}건 · 누적 {len(seen)}건"
-                )
-                notify(info)
-                page_dues = [r.due for r in all_on_page if r.due is not None]
-                if page_dues and min(page_dues) > end:
-                    coverage.append(info + f" | {end.isoformat()} 이후 마감 도달")
-                    break
-                if total_pages and page_num >= total_pages:
-                    coverage.append(info + " | 마지막 페이지")
-                    break
-                if page_num == max_steps:
-                    coverage.append(info + " | 페이지 한도 도달")
-                    raise RuntimeError("모아득 페이지 한도 도달")
-
-                nav = page.locator('section#giveaway-results nav[aria-label="응모 목록 페이지"]').first
-                next_page = page_num + 1
-                target_btn = nav.locator(f'button[aria-label="{next_page}페이지"]').first
-                next_btn = nav.locator('button[aria-label="다음 페이지"]').first
+            # The current sort and pagination controls load /api/giveaways/list.
+            # Keep the server-rendered public rows even when that route is prohibited.
+            for attempt in range(2):
                 pace.wait()
                 check()
-                if target_btn.count() > 0 and target_btn.is_visible():
-                    target_btn.click()
-                elif next_btn.count() > 0 and next_btn.is_visible() and not next_btn.is_disabled():
-                    next_btn.click()
-                else:
-                    coverage.append(info + " | 다음 페이지 버튼 없음")
+                try:
+                    response = page.goto(LIST_URL, wait_until="domcontentloaded", timeout=25000)
+                    if not response or not response.ok:
+                        raise RuntimeError("모아득 목록 응답 실패")
+                    page.locator("section#giveaway-results article").first.wait_for(state="visible")
                     break
-                nav.locator('button[aria-current="page"]').filter(
-                    has_text=re.compile(rf"^\s*{next_page}\s*$")
-                ).first.wait_for(state="visible")
-                page.wait_for_timeout(500)
+                except BrowserTimeout:
+                    if attempt:
+                        raise
+                    notify("모아득 | 공개 목록 로딩 지연 · 1회 재시도")
+
+            check()
+            html = page.content()
+            page_num, total_pages = parse_page_info(html)
+            all_on_page = parse_cards(html, date.min, date.max, clock())
+            if not all_on_page:
+                raise ValueError("공개 목록 마감일·카드 파싱 실패")
+            for rec in all_on_page:
+                if start <= rec.due <= end:
+                    seen[rec.fallback] = rec
+            checkpoint(list(seen.values()))
+            info = f"모아득 | {page_num}/{total_pages or '?'}쪽 · 공개 목록 {len(all_on_page)}건 · 기간 일치 {len(seen)}건"
+            notify(info)
+            coverage.append(info)
+            if total_pages != 1:
+                raise PermissionError("공개 첫 페이지 한정: 정렬·후속 페이지는 /api/ 사용 불가")
         finally:
             browser.close()
     return list(seen.values())

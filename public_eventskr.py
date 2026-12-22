@@ -110,12 +110,12 @@ def collect_eventskr(start,end,captured,pace,stop,notify,*,max_pages=40,max_deta
     visited=set()
     detail_seen=set()
     signatures=set()
+    skipped=[]
     current=START
     try:
         reader.initialize()
         while current:
             if stop(): raise InterruptedError("사용자 중지")
-            if clock()!=captured: raise ValueError("한국 날짜 변경")
             if result.pages>=max_pages: raise ValueError("목록 페이지 한도 도달")
             if current in visited: raise ValueError("동일 목록 URL 반복")
             visited.add(current)
@@ -124,7 +124,12 @@ def collect_eventskr(start,end,captured,pace,stop,notify,*,max_pages=40,max_deta
             soup=BeautifulSoup(html,"html.parser")
             if not soup.select("tr.event-list-row"):
                 raise ValueError("공개 이벤트 목록 구조 미확인")
-            items=import_html(html,current,captured)
+            items=import_html(html,current,clock())
+            missing = len(soup.select("tr.event-list-row")) - len(items)
+            if missing:
+                note = f"{result.pages+1}쪽 목록 {missing}건 해석 불가"
+                notify("이벤트코리아 | "+note)
+                skipped.append(note)
             if not items: raise ValueError("목록 마감일 파싱 실패")
             signature=frozenset((r.key,canonical(r.fallback) if r.fallback else "") for r in items)
             if signature in signatures: raise ValueError("동일 목록 데이터 반복")
@@ -136,13 +141,12 @@ def collect_eventskr(start,end,captured,pace,stop,notify,*,max_pages=40,max_deta
             if checkpoint: checkpoint(result.records)
             for row in chosen:
                 if stop(): raise InterruptedError("사용자 중지")
-                if clock()!=captured: raise ValueError("한국 날짜 변경")
                 url=row.fallback
                 if not url or not permitted_path(url) or urlsplit(url).path!="/event.php" or url in detail_seen:
                     continue
                 if result.details>=max_details: raise ValueError("상세 요청 한도 도달")
                 detail_seen.add(url)
-                detail=import_html(reader.get(url),url,captured)
+                detail=import_html(reader.get(url),url,clock())
                 result.details+=1
                 # Detail must correspond to the same title/organizer/date.
                 matched=[r for r in detail if r.key==row.key]
@@ -161,5 +165,7 @@ def collect_eventskr(start,end,captured,pace,stop,notify,*,max_pages=40,max_deta
         if not result.note: result.note="선택 범위 수집; 전체 범위 검증 필요"
     except Exception as exc:
         result.note=f"{type(exc).__name__}: {exc}"
+    if skipped:
+        result.note += ' / ' + ' / '.join(skipped)
     result.records=merge_records(result.records)
     return result

@@ -201,7 +201,7 @@ def deadline(value, captured=None):
     m = re.fullmatch(r"D\s*-\s*(\d+)",value,re.I)
     if m:
         return captured+timedelta(days=int(m[1])) if captured else None
-    if value.upper() in ("D-DAY","오늘","마감오늘"):
+    if value.upper() in ("D-DAY","오늘","마감오늘","오늘마감","오늘 마감"):
         return captured
     matches = list(DATE_RE.finditer(value))
     if not matches:
@@ -371,7 +371,9 @@ def import_html(html,source_url="",captured=None):
         append(make("eventskr",deadline(node_text(meta.parent) if meta else "",captured),host,node_text(soup.select_one(".event-header h1")),node_text(category.parent) if category else "",fallback=detail_link(source_url,BASE["eventskr"]),body=str(body)))
     for tr in soup.select("tr.event-list-row"):
         title=tr.select_one(".event-title-text"); prize=tr.select_one(".event-prize"); link=tr.select_one("a.event-list-link[href]")
-        append(make("eventskr",deadline(node_text(tr.select_one(".deadline-badge")),captured),node_text(tr.select_one(".event-host")),(title.get("title") or node_text(title)) if title else "",node_text(tr.select_one(".event-category-cell")),clean(prize.get("data-bs-original-title") or node_text(prize)) if prize else "",detail_link(link["href"],BASE["eventskr"]) if link else ""))
+        due = deadline(node_text(tr.select_one(".deadline-badge")),captured)
+        mobile = deadline(node_text(tr.select_one(".event-mobile-deadline")).split("(")[0],captured)
+        append(make("eventskr",mobile or due,node_text(tr.select_one(".event-host")),(title.get("title") or node_text(title)) if title else "",node_text(tr.select_one(".event-category-cell")),clean(prize.get("data-bs-original-title") or node_text(prize)) if prize else "",detail_link(link["href"],BASE["eventskr"]) if link else ""))
     for tr in soup.select(".list_row.eh-news-row"):
         title=tr.select_one(".list_subject")
         if not title: continue
@@ -508,6 +510,9 @@ def read_saved(path,captured=None):
         target=date.fromisoformat(days[0])
         p=parse_page(raw,url,target,captured,page_number(params))
         return [from_suto(row) for row in p.rows.values()]
+    if captured and 'giveaway-results' in raw:
+        from public_moadeuk import parse_cards
+        return parse_cards(raw,date.min,date.max,captured)
     return import_html(raw,url,captured)
 
 
@@ -535,7 +540,7 @@ def combine_imports(results, records, start, end, messages=()):
         if new[1]!="사용자 중지":
             new[1]="부분 수집/검증 필요"
         new[2]=len(merged)
-        new[-1]=" / ".join(filter(None,[new[-1],f"저장 자료 {len(grouped[day])}건 / 통합 {len(merged)}건 (전체 범위·원문 미검증)",*messages]))
+        new[-1]=" / ".join(filter(None,[new[-1],f"저장 자료 {len(grouped[day])}건 / 중복 통합 {len(rows)+len(grouped[day])-len(merged)}건 / 통합 {len(merged)}건 (전체 범위·원문 미검증)",*messages]))
         # Enumeration is a transient storage key, not event identity.
         output.append(({i:as_row(r) for i,r in enumerate(merged)},new))
     return output

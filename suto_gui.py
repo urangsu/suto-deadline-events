@@ -89,6 +89,7 @@ class App:
         self.freeticket_path = None
         self.freeticket_label = tk.StringVar(value='선택 안 함')
         self.out = tk.StringVar(value=str(DEFAULT_OUT))
+        self.site_counts = tk.StringVar()
         self.status = tk.StringVar(value='수집 대기')
         self.count = tk.StringVar(value='0건')
         self.coverage = tk.StringVar(value='0 / 0일 처리')
@@ -173,9 +174,12 @@ class App:
         self.bar = ttk.Progressbar(p, mode='determinate',maximum=1);self.bar.grid(row=0,column=0,sticky='ew')
         ttk.Label(p,textvariable=self.coverage).grid(row=0,column=1,padx=(10,0))
         logframe = ttk.LabelFrame(f,text='실행 로그',padding=6);logframe.grid(row=6,column=0,sticky='nsew');logframe.rowconfigure(0,weight=1);logframe.columnconfigure(0,weight=1)
+        ttk.Label(logframe,textvariable=self.site_counts).grid(row=0,column=0,columnspan=2,sticky='w')
+        logframe.rowconfigure(0,weight=0)
+        logframe.rowconfigure(1,weight=1)
         self.log = tk.Text(logframe, height=8, wrap='word', state='disabled', borderwidth=0, font=('Menlo',11))
-        self.log.grid(row=0,column=0,sticky='nsew')
-        scrollbar=ttk.Scrollbar(logframe,orient='vertical',command=self.log.yview);scrollbar.grid(row=0,column=1,sticky='ns');self.log.configure(yscrollcommand=scrollbar.set)
+        self.log.grid(row=1,column=0,sticky='nsew')
+        scrollbar=ttk.Scrollbar(logframe,orient='vertical',command=self.log.yview);scrollbar.grid(row=1,column=1,sticky='ns');self.log.configure(yscrollcommand=scrollbar.set)
         self.append('준비 완료 · 날짜를 선택하고 수집 시작을 누르세요.')
 
     def set_all_sites(self, selected):
@@ -222,7 +226,7 @@ class App:
                 validate_range(date.fromisoformat(row[0]),date.fromisoformat(row[1]))
             except (sqlite3.Error,ValueError) as exc:
                 messagebox.showerror('복구 파일 확인',str(exc),parent=self.root);return
-            self.resume_path=Path(chosen);self.recovery_label.set('이전 배치 선택됨')
+            self.resume_path=Path(chosen);self.recovery_label.set('복구 · 재수집할 사이트만 체크')
             self.start.set(row[0]);self.end.set(row[1]);self.live_suto.set(False);self.live_eventskr.set(False)
             self.live_freeticket.set(False)
             self.live_moadeuk.set(False)
@@ -256,7 +260,12 @@ class App:
             live_md=self.live_moadeuk.get()
             bounds=validate_interval_range(float(self.interval_low.get()),float(self.interval_high.get()))
             if not (saved or freeticket or resume or live or extra or live_ft or live_md): raise ValueError('수집할 사이트, JSON, 저장 자료 또는 복구 파일을 선택하세요.')
-            if resume and (live or extra or live_ft or live_md): raise ValueError('복구 모드에서는 자동 요청을 실행하지 않습니다.')
+            retry = None
+            if resume and (live or extra or live_ft or live_md):
+                if not messagebox.askyesno('선택 사이트 재수집','이전 파일을 보존하고 체크한 사이트만 새로 수집할까요?',parent=self.root):
+                    return
+                retry,resume = resume,None
+            self.site_counts.set('')
         except (ValueError,OSError) as exc:
             messagebox.showerror('설정 확인',str(exc),parent=self.root);return
         self.stop_event=threading.Event(); self.pacer=GuiPacer(bounds[0],self.stop_event,lambda m:self.events.put(('status',m)),interval_range=bounds)
@@ -264,7 +273,7 @@ class App:
         self.set_running(True);self.bar.configure(maximum=total,value=0);self.coverage.set(f'0 / {total}일 처리');self.count.set('0건');self.status.set('프리티켓 준비' if live_ft else ('모아득 준비' if live_md else ('Chrome 실행 중' if live else ('이벤트코리아 준비' if extra else '저장 자료 읽는 중'))));self.append(f'수집 시작 · {start} ~ {end}')
         def worker():
             try:
-                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,freeticket_path=freeticket,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview,live_eventskr=extra,live_freeticket=live_ft,live_moadeuk=live_md)
+                outcome=run_range(start,end,out,pacer,stop=stop_event.is_set,notify=lambda m:self.events.put(('log',m)),progress=lambda a,b,c:self.events.put(('progress',(a,b,c))),saved_paths=saved,freeticket_path=freeticket,captured_on=captured,live_suto=live,resume_path=resume,include_overview=overview,live_eventskr=extra,live_freeticket=live_ft,live_moadeuk=live_md,retry_from=retry,site_progress=lambda counts:self.events.put(("sites",counts)))
                 self.events.put(('done',outcome))
             except Exception as exc:
                 self.events.put(('error',f'{type(exc).__name__}: {exc}'))
@@ -289,6 +298,8 @@ class App:
                 elif event=='log':
                     self.append(value)
                     if not self.stop_event.is_set(): self.status.set(value.split(' | ')[0]+' 수집 중' if '쪽 수집 중' in value else '수집 진행 중')
+                elif event=='sites':
+                    self.site_counts.set(' · '.join(f'{k} {v:,}건' for k,v in value.items()))
                 elif event=='progress':
                     a,b,c=value;self.bar.configure(value=a);self.coverage.set(f'{a} / {b}일 처리');self.count.set(f'{c:,}건')
                 elif event in ('done','error'):
@@ -300,6 +311,8 @@ class App:
                         self.status.set('중지 · 결과 저장 완료' if value.stopped else ('수집 완료' if value.complete else '부분 수집 · 결과 확인'))
                         self.count.set(f'{sum(len(r) for r,_ in value.results):,}건')
                         self.append(self.status.get())
+                        if value.warnings and not self.closing and not value.stopped:
+                            messagebox.showwarning('부분 수집 · 사이트 확인', '\n'.join(value.warnings),parent=self.root)
                     if self.closing: self.root.destroy();return
         except queue.Empty: pass
         self.root.after(100,self.poll)

@@ -18,6 +18,12 @@ class FreeTicketTests(unittest.TestCase):
         with TemporaryDirectory() as out:
             xlsx,_,log=save([({1:suto,2:ticket},status)],Path(out),"priority")
             self.assertIn("freeticket.co.kr 1건",log.read_text(encoding="utf-8-sig"))
+            from verify_export import verify
+            self.assertEqual(verify(xlsx)[:2], (2,0))
+            other=xlsx.with_suffix(".txt")
+            other.write_text(other.read_text(encoding="utf-8-sig").replace("/deal/sample/", "/deal/wrong/"),encoding="utf-8-sig")
+            with self.assertRaisesRegex(ValueError,"TXT 불일치"):
+                verify(xlsx)
             with xlsx.open("rb") as file:
                 book=load_workbook(file)
                 for tab in ("전체",day.isoformat()):
@@ -40,6 +46,10 @@ class FreeTicketTests(unittest.TestCase):
         self.assertEqual(row[3],"[민심마켓] 상품 퀴즈 참여")
         self.assertEqual(row[5:7],["","https://freeticket.co.kr/deal/test/"])
         self.assertFalse(parse_cards(html,date(2026,12,20),date(2026,12,20)))
-        for label in ("12월 19일(토) 마감", "12월 19일까지"):
+        for label in ("12월 19일(토) 마감", "12월 19일까지","12월 19일 자정 마감","2026.12.19(토) 마감"):
             self.assertEqual(len(parse_cards(html.replace("12월 19일 17시 마감",label),day,day)),1)
         self.assertFalse(parse_cards(html.replace("17시 마감","마감 · 12월 18일 마감"),day,day))
+        rejected = {}
+        self.assertFalse(parse_cards(html.replace("12월 19일 17시 마감","2027.12.19 마감"),day,day,rejected))
+        self.assertIn('불일치', rejected['test'][0])
+        self.assertIn('2027.12.19',rejected['test'][2])

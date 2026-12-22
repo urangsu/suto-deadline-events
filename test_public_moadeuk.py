@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from auto_deadline import export_row
-from multisource import DETAIL_ORDER, KST, make
+from multisource import read_saved, DETAIL_ORDER, KST, make
 from public_moadeuk import parse_cards, parse_moadeuk_due, parse_page_info
 from range_runner import run_range
 
@@ -53,6 +53,14 @@ class FastPace:
 
 
 class MoadeukTests(unittest.TestCase):
+    def test_saved_public_listing(self):
+        with TemporaryDirectory() as tmp:
+            page = Path(tmp)/'page2.html'
+            page.write_text(SAMPLE_HTML, encoding="utf-8")
+            items = read_saved(page,date(2026,12,20))
+            self.assertEqual(items[0].source, "moadeuk")
+            self.assertEqual(items[0].due,date(2026,12,20))
+
     def test_detail_order_places_moadeuk_after_freeticket(self):
         self.assertEqual(DETAIL_ORDER[:3], ("freeticket", "moadeuk", "eventskr"))
 

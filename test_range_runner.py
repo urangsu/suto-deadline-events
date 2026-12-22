@@ -19,6 +19,32 @@ class FastPace:
     def wait(self): pass
 
 class RangeTests(unittest.TestCase):
+    def test_midnight_isolation_and_selective_retry(self):
+        from batch_journal import BatchJournal
+        from multisource import Record
+        def fetch(url, timeout):
+            return fixture(due="오늘",last=1),url
+        def ticket(*args, **kwargs):
+            args[7]([Record("freeticket",TARGET,"업체","이벤트",fallback="https://freeticket.co.kr/deal/1/")])
+        with TemporaryDirectory() as tmp, patch("public_freeticket.collect_freeticket",side_effect=ticket) as ft, patch("public_moadeuk.collect_moadeuk",side_effect=TimeoutError("지연")) as md:
+            root = Path(tmp)
+            counts = []
+            out = run_range(TARGET,TARGET,root,FastPace(),live_freeticket=True,live_moadeuk=True,
+                            browser_factory=lambda:DummyBrowser(fetch),site_progress=counts.append,
+                            now=datetime(2026,12,14,23,59,tzinfo=KST),clock=lambda:TARGET)
+            self.assertEqual(len(out.results[0][0]),2)
+            self.assertEqual(counts[-1],{"프리티켓":1,"모아득":0,"슈퍼투데이":1})
+            self.assertTrue(any("지연" in w for w in out.warnings))
+            journal, = root.glob(".suto-checkpoints/*.sqlite3")
+            original = journal.read_bytes()
+            retry = run_range(TARGET,TARGET,root,FastPace(),retry_from=journal,live_suto=False,
+                              live_freeticket=True,clock=lambda:TARGET)
+            self.assertEqual(ft.call_count,2)
+            self.assertEqual(md.call_count,1)
+            self.assertEqual(journal.read_bytes(), original)
+            self.assertEqual(len(retry.results[0][0]),2)
+            self.assertEqual(len(BatchJournal.snapshot(journal,TARGET,TARGET)),2)
+
     def test_page_delay_drawn_from_range_once_per_request(self):
         stop = Event()
         notices = []

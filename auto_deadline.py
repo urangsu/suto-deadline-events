@@ -204,9 +204,6 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
         if n > max_pages:
             notes.append(f'수집 한도({max_pages}쪽) 초과: {n}쪽 이상 미확인')
             break
-        if clock() != today:
-            notes.append('한국 날짜 변경: 수집 중단')
-            break
         if pace is not None:
             pace.wait()
         elif attempted:
@@ -215,9 +212,6 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
             cancelled = True
             notes.append('사용자가 수집 중지')
             break
-        if clock() != today:
-            notes.append('한국 날짜 변경: 수집 중단')
-            break
         attempted.add(n)
         try:
             if notify is not None:
@@ -225,9 +219,8 @@ def collect(target, today, max_pages, interval, timeout, fetcher, clock=lambda: 
             elif pace is not None:
                 print(f"{target.isoformat()} | {n}쪽 수집 중", flush=True)
             html, final = fetcher(source_url(target, n), timeout)
-            if clock() != today:
-                raise ValueError('한국 날짜 변경 중 응답 수신')
-            p = parse_page(html, final, target, today, n)
+            # Freeze requested dates, not the meaning of relative labels.
+            p = parse_page(html, final, target, clock(), n)
             sig = frozenset(p.actual_ids)
             if sig and sig in signatures:
                 raise ValueError('다른 페이지와 동일한 이벤트 ID 집합')
@@ -295,6 +288,9 @@ def save(results, out, stamp, *, include_overview=True):
     def with_link_counts(rows, status):
         status = list(status)
         counts = Counter(urlsplit(export_row(row)[6]).hostname or '링크 없음' for row in rows.values())
+        if rows:
+            direct = sum(bool(export_row(row)[5]) for row in rows.values())
+            status[-1] += f' / F열 직접 링크 {direct}/{len(rows)} ({direct/len(rows):.1%})'
         if counts:
             summary = ', '.join(f'{host} {n}건' for host,n in counts.most_common())
             status[-1] = ' / '.join(filter(None,[status[-1], 'G열 상세 링크: '+summary]))
@@ -390,6 +386,7 @@ def main():
     ap.add_argument('--import', dest='saved', type=Path, action='append', default=[], help='저장 HTML 또는 MIA JSON (반복 지정)')
     ap.add_argument('--captured-on', type=date.fromisoformat, help='HTML 상대 마감일 기준 캡처일 YYYY-MM-DD')
     ap.add_argument('--allow-suto-live', action='store_true', help='사이트의 명시적 자동 수집 허용 확인 시에만 사용')
+    ap.add_argument('--retry-from', type=Path, help='이전 SQLite를 보존하고 선택한 사이트만 재수집')
     ap.add_argument('--resume', type=Path, help='이전 작업의 SQLite 체크포인트 경로')
     ap.add_argument('--allow-eventskr-live', action='store_true', help='이벤트코리아 자동 수집 허용 확인 시만 선택 (robots.txt 검사 필수)')
     ap.add_argument('--include-overview', action='store_true', help='정적 전체 탭도 저장 (Google Sheets 작업 원장에서는 비권장)')
@@ -414,7 +411,7 @@ def main():
         print('대기 중 + / - 키로 5초씩 조절', flush=True)
     outcome = run_range(start, end, args.out, pace, max_pages=args.max_pages,
                         timeout=args.timeout, notify=lambda msg: print(msg, flush=True),
-                        saved_paths=args.saved, freeticket_path=args.freeticket, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,
+                        saved_paths=args.saved, freeticket_path=args.freeticket, captured_on=args.captured_on, live_suto=args.allow_suto_live, resume_path=args.resume,retry_from=args.retry_from,
                         include_overview=args.include_overview,live_eventskr=args.allow_eventskr_live,
                         live_freeticket=args.allow_freeticket_live,
                         live_moadeuk=args.allow_moadeuk_live)

@@ -33,6 +33,13 @@ class PublicTests(unittest.TestCase):
         soup=BeautifulSoup('<a href="/?filter=popular&amp;page=2">다음</a>',"html.parser")
         self.assertIsNone(next_page(soup,START))
 
+    def test_due_today_after_midnight(self):
+        reader = Reader()
+        reader.get = lambda url: LIST.replace("D-10", "오늘마감") if url==START else EVENTSKR
+        result = collect_eventskr(DAY, DAY, date(2026,12,17), FastPace(),
+                                  lambda:False, lambda _:None, reader=reader, clock=lambda:DAY)
+        self.assertEqual([r.due for r in result.records], [DAY])
+
     def test_source_detail_merge(self):
         reader=Reader(); captured=date(2026,12,17)
         r=collect_eventskr(DAY,DAY,captured,FastPace(),lambda:False,lambda _:None,

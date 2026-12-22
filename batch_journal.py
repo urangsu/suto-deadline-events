@@ -33,6 +33,17 @@ class BatchJournal:
             self.db.close()
             raise
 
+    @classmethod
+    def snapshot(cls, path, start, end):
+        # Never modify the previous batch during a selective refresh.
+        db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            if db.execute("SELECT start,end FROM batch WHERE id=1").fetchone() != (start.isoformat(),end.isoformat()):
+                raise ValueError("체크포인트 날짜 불일치")
+            return cls._read(db)
+        finally:
+            db.close()
+
     def record_page(self,day,page,rows):
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO page VALUES (?,?,?)",
@@ -54,12 +65,16 @@ class BatchJournal:
     def recover(self):
         # Recovery is a historical snapshot, not current coverage. Do not
         # automatically repeat blocked requests or skip uncertain live pages.
+        return self._read(self.db)
+
+    @staticmethod
+    def _read(db):
         rows={}
-        for day,payload in self.db.execute("SELECT day,payload FROM page ORDER BY day,page"):
+        for day,payload in db.execute("SELECT day,payload FROM page ORDER BY day,page"):
             for key,row in json.loads(payload).items():
                 rows[(day,key)]=row
         records=[from_suto(row) for row in rows.values()]
-        for (payload,) in self.db.execute("SELECT payload FROM imported ORDER BY rowid"):
+        for (payload,) in db.execute("SELECT payload FROM imported ORDER BY rowid"):
             for item in json.loads(payload):
                 item["due"]=date.fromisoformat(item["due"])
                 item["candidates"]=tuple(Candidate(**c) for c in item["candidates"])
